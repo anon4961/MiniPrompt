@@ -1,50 +1,20 @@
 /**
- * 미니프롬 - 매크로 치환
- * SillyTavern의 substituteParams를 활용하여 {{char}}, {{user}} 등 처리
+ * 편집·미리보기만으로 setvar, roll, 사용자 정의 매크로 등이 실행되지 않도록 한다.
+ * 이름만 읽어 표시하고 전체 매크로 처리는 전송 시 SillyTavern에 맡긴다.
  */
-
-import { LOG_PREFIX_DEV } from './constants.js';
-
-/**
- * 매크로 치환 (SillyTavern 표준 함수 호출)
- * @param {string} text - 원본 텍스트
- * @returns {string} - 치환된 텍스트
- */
-export function substituteMacros(text) {
-    if (!text || typeof text !== 'string') return text || '';
-
-    try {
-        // SillyTavern의 전역 substituteParams 사용
-        const ctx = SillyTavern?.getContext?.();
-        if (ctx && typeof ctx.substituteParams === 'function') {
-            return ctx.substituteParams(text);
-        }
-        // 폴백: 치환 없이 반환
-        return text;
-    } catch (e) {
-        console.warn(`${LOG_PREFIX_DEV} 매크로 치환 실패:`, e);
-        return text;
-    }
+export function previewText(text, ctx) {
+    return text.replace(/\{\{\s*(char|user)\s*\}\}/gi, (match, key) =>
+        (key.toLowerCase() === 'char' ? ctx.name2 : ctx.name1) || match);
 }
 
-/**
- * 토큰 수 추정 (SillyTavern getTokenCount 사용 가능 시 그것을, 아니면 휴리스틱)
- * @param {string} text 
- * @returns {number}
- */
-export function estimateTokens(text) {
-    if (!text || typeof text !== 'string') return 0;
-
+/** 토큰 조회로 키 입력을 막지 않는다. 비동기 토크나이저가 없을 때만 길이로 추정한다. */
+export async function estimateTokens(text, ctx) {
+    if (!text?.trim()) return 0;
     try {
-        const ctx = SillyTavern?.getContext?.();
-        if (ctx && typeof ctx.getTokenCount === 'function') {
-            // 정확한 토큰 카운트
-            return ctx.getTokenCount(text);
-        }
-    } catch (e) {
-        // fall through
+        const count = await ctx.getTokenCountAsync?.(text);
+        if (Number.isFinite(count)) return count;
+    } catch {
+        // 토크나이저가 연결되어 있지 않을 수 있다.
     }
-
-    // 휴리스틱: 한글 ~2자/토큰, 영문 ~4자/토큰 → 평균 3자/토큰
     return Math.ceil(text.length / 3);
 }

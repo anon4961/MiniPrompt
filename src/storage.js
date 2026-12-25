@@ -1,191 +1,173 @@
-/**
- * Mini Prompt - 데이터 저장/로드 (v2: 글로벌 세트 풀 + 바인딩)
- */
-
-import { extension_settings, getContext } from '../../../../extensions.js';
-import { saveSettingsDebounced, characters, this_chid } from '../../../../../script.js';
+/** 공용 세트와 범위별 적용 정보. 설정 원본은 SillyTavern이 관리한다. */
+import { getContext } from './context.js';
 import {
     SETTINGS_KEY,
     DATA_VERSION,
     DEFAULT_SETTINGS,
-    LOG_PREFIX_DEV,
+    SCOPES,
     createEmptySet,
     makeChatKey,
     generateId,
+    normalizeSlot,
+    FONT_RANGE, MAX_BUDGET, clampSetting,
 } from './constants.js';
 
-/**
- * 그룹 정보를 안전하게 가져오기 (getContext 우회)
- */
-function getGroupContext() {
-    try {
-        const ctx = getContext();
-        return {
-            selected_group: ctx?.groupId || null,
-            groups: ctx?.groups || [],
-        };
-    } catch (e) {
-        return { selected_group: null, groups: [] };
-    }
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function cleanStrings(values) {
+    return [...new Set(Array.isArray(values) ? values.filter(v => typeof v === 'string' && v) : [])];
 }
 
-/**
- * 설정 초기화 (확장 시작 시 1회 호출)
- */
-export function initSettings() {
-    if (!extension_settings[SETTINGS_KEY]) {
-        extension_settings[SETTINGS_KEY] = structuredClone(DEFAULT_SETTINGS);
-        saveSettingsDebounced();
-        console.log(`${LOG_PREFIX_DEV} 설정 초기화 완료 (v${DATA_VERSION})`);
-        return;
-    }
-
-    // 누락된 필드 자동 보강
-    const settings = extension_settings[SETTINGS_KEY];
-    let migrated = false;
-
-    if (!settings.version) {
-        settings.version = DATA_VERSION;
-        migrated = true;
-    }
-    if (typeof settings.enabled !== 'boolean') {
-        settings.enabled = true;
-        migrated = true;
-    }
-    if (!settings.sets || typeof settings.sets !== 'object' || Array.isArray(settings.sets)) {
-        settings.sets = {};
-        migrated = true;
-    }
-    if (!settings.bindings || typeof settings.bindings !== 'object') {
-        settings.bindings = { characters: {}, chats: {} };
-        migrated = true;
-    } else {
-        if (!settings.bindings.characters || typeof settings.bindings.characters !== 'object') {
-            settings.bindings.characters = {};
-            migrated = true;
-        }
-        if (!settings.bindings.chats || typeof settings.bindings.chats !== 'object') {
-            settings.bindings.chats = {};
-            migrated = true;
-        }
-    }
-    if (!settings.ui || typeof settings.ui !== 'object') {
-        settings.ui = structuredClone(DEFAULT_SETTINGS.ui);
-        migrated = true;
-    } else {
-        for (const key of Object.keys(DEFAULT_SETTINGS.ui)) {
-            if (settings.ui[key] === undefined) {
-                settings.ui[key] = DEFAULT_SETTINGS.ui[key];
-                migrated = true;
+// v1은 각 캐릭터·채팅에 세트 자체를 저장했다. 꺼진 세트도 풀에 보존한다.
+function migrateNestedSets(settings) {
+    for (const scope of ['characters', 'chats']) {
+        for (const [key, target] of Object.entries(settings[scope] ?? {})) {
+            if (!Array.isArray(target?.sets) || !key || key === '__proto__') continue;
+            for (const item of target.sets) {
+                if (!isRecord(item)) continue;
+                const { enabled, ...set } = item;
+                if (typeof set.id !== 'string' || !set.id || set.id in settings.sets) {
+                    set.id = generateId('set');
+                }
+                settings.sets[set.id] = set;
+                if (enabled) (settings.bindings[scope][key] ??= []).push(set.id);
             }
         }
     }
+}
 
-    // --- v3: 태그 + 메모 ---
-    if (!Array.isArray(settings.tags)) {
-        settings.tags = [];
-        migrated = true;
+/** 기존 character/chat 키와 적용 순서를 유지하고, 새 범위는 빈 상태로 시작한다. */
+export function initSettings(ctx = getContext()) {
+    const store = ctx.extensionSettings;
+    if (!isRecord(store[SETTINGS_KEY])) {
+        store[SETTINGS_KEY] = structuredClone(DEFAULT_SETTINGS);
+        ctx.saveSettingsDebounced();
+        return store[SETTINGS_KEY];
     }
 
+    const settings = store[SETTINGS_KEY];
+    let changed = false;
+    function setIfChanged(obj, key, value) {
+        if (obj[key] === value) return;
+        obj[key] = value;
+        changed = true;
+    }
+    function cleanList(obj, key) {
+        const cleaned = cleanStrings(obj[key]);
+        if (!Array.isArray(obj[key]) || cleaned.length !== obj[key].length) {
+            setIfChanged(obj, key, cleaned);
+        }
+    }
+
+    if (typeof settings.enabled !== 'boolean') setIfChanged(settings, 'enabled', true);
+    for (const key of ['bindings', 'sets', 'ui', 'chatRules']) {
+        if (!isRecord(settings[key])) setIfChanged(settings, key, {});
+    }
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS.ui)) {
+        if (typeof value === 'boolean' && typeof settings.ui[key] !== 'boolean') setIfChanged(settings.ui, key, value);
+    }
+
+    const { ui } = settings;
+    setIfChanged(ui, 'fontScale', clampSetting(ui.fontScale, FONT_RANGE.min, FONT_RANGE.max, 100));
+    setIfChanged(ui, 'tokenBudget', clampSetting(ui.tokenBudget, 0, MAX_BUDGET, 0));
+
+    const { bindings } = settings;
+    cleanList(bindings, 'global');
+    for (const key of ['presets', 'characters', 'chats']) {
+        if (!isRecord(bindings[key])) setIfChanged(bindings, key, {});
+        for (const target of Object.keys(bindings[key])) cleanList(bindings[key], target);
+    }
+
+    if (Number(settings.version) === 1) migrateNestedSets(settings);
+    cleanList(settings, 'tags');
     const knownTags = new Set(settings.tags);
-    for (const set of Object.values(settings.sets || {})) {
-        if (!set || typeof set !== 'object') continue;
-        if (!Array.isArray(set.tags)) {
-            set.tags = [];
-            migrated = true;
-        } else {
-            // 세트에만 있고 전역 목록에 없는 태그는 전역 목록에 편입 (데이터 유실 방지)
-            for (const t of set.tags) {
-                if (typeof t === 'string' && t && !knownTags.has(t)) {
-                    knownTags.add(t);
-                    settings.tags.push(t);
-                    migrated = true;
-                }
+    for (const [id, set] of Object.entries(settings.sets)) {
+        if (!isRecord(set)) {
+            delete settings.sets[id];
+            changed = true;
+            continue;
+        }
+        setIfChanged(set, 'id', id);
+        if (typeof set.name !== 'string') setIfChanged(set, 'name', '이름 없는 세트');
+        if (typeof set.note !== 'string') setIfChanged(set, 'note', '');
+        cleanList(set, 'tags');
+        for (const tag of set.tags) {
+            if (knownTags.has(tag)) continue;
+            knownTags.add(tag);
+            settings.tags.push(tag);
+            changed = true;
+        }
+
+        if (!Array.isArray(set.slots)) setIfChanged(set, 'slots', []);
+        if (set.slots.some(slot => !isRecord(slot))) setIfChanged(set, 'slots', set.slots.filter(isRecord));
+        const ids = new Set();
+        for (const slot of set.slots) {
+            if (typeof slot.id !== 'string' || !slot.id || ids.has(slot.id)) {
+                setIfChanged(slot, 'id', generateId('slot'));
+            }
+            ids.add(slot.id);
+            for (const [key, value] of Object.entries(normalizeSlot(slot))) setIfChanged(slot, key, value);
+        }
+    }
+    for (const [key, rule] of Object.entries(settings.chatRules)) {
+        if (!isRecord(rule) || !key || key === '__proto__') {
+            delete settings.chatRules[key];
+            changed = true;
+            continue;
+        }
+        setIfChanged(rule, 'paused', rule.paused === true);
+        cleanList(rule, 'excluded');
+        if (!isRecord(rule.once)) setIfChanged(rule, 'once', {});
+        for (const [id, ticket] of Object.entries(rule.once)) {
+            if (!Object.hasOwn(settings.sets, id) || typeof ticket !== 'string' || !ticket) {
+                delete rule.once[id];
+                changed = true;
             }
         }
-        if (typeof set.note !== 'string') {
-            set.note = '';
-            migrated = true;
+        if (rule.excluded.some(id => !Object.hasOwn(settings.sets, id))) {
+            setIfChanged(rule, 'excluded', rule.excluded.filter(id => Object.hasOwn(settings.sets, id)));
         }
-        if (Array.isArray(set.slots)) {
-            for (const slot of set.slots) {
-                if (!slot || typeof slot !== 'object') continue;
-                if (typeof slot.note !== 'string') {
-                    slot.note = '';
-                    migrated = true;
-                }
-            }
-        }
+        if (pruneRule(settings, key)) changed = true;
     }
-
-    if (settings.version !== DATA_VERSION) {
-        settings.version = DATA_VERSION;
-        migrated = true;
-    }
-
-    if (migrated) {
-        saveSettingsDebounced();
-        console.log(`${LOG_PREFIX_DEV} 설정 마이그레이션 완료 (v${DATA_VERSION})`);
-    }
+    if (!settings.version || settings.version < DATA_VERSION) setIfChanged(settings, 'version', DATA_VERSION);
+    if (changed) ctx.saveSettingsDebounced();
+    return settings;
 }
 
-/**
- * 전체 설정 객체 반환
- */
-export function getSettings() {
-    if (!extension_settings[SETTINGS_KEY]) {
-        initSettings();
-    }
-    return extension_settings[SETTINGS_KEY];
+export function getSettings(ctx = getContext()) {
+    return ctx.extensionSettings[SETTINGS_KEY] || initSettings(ctx);
 }
 
-/**
- * 저장 (debounced)
- */
 export function save() {
-    saveSettingsDebounced();
+    getContext().saveSettingsDebounced();
 }
 
-// ===== 컨텍스트 키 헬퍼 =====
-
-/**
- * 현재 캐릭터 키 반환 (avatar 파일명)
- * 그룹 채팅인 경우 'group_<groupId>' 형식
- */
-export function getCurrentCharacterKey() {
-    const { selected_group } = getGroupContext();
-    if (selected_group) {
-        return `group_${selected_group}`;
-    }
-    if (this_chid === undefined || this_chid === null) {
-        return null;
-    }
-    const char = characters?.[this_chid];
-    if (!char || !char.avatar) return null;
-    return char.avatar;
+function makePresetKey(name) {
+    return typeof name === 'string' && name.trim() ? 'openai:' + name : null;
 }
 
-/**
- * 현재 채팅 파일명 반환
- */
-export function getCurrentChatFile() {
-    const { selected_group, groups } = getGroupContext();
-    if (selected_group) {
-        const group = groups?.find(g => g.id === selected_group);
-        return group?.chat_id || null;
-    }
-    if (this_chid === undefined || this_chid === null) return null;
-    const char = characters?.[this_chid];
-    return char?.chat || null;
-}
-
-/**
- * 현재 채팅 키 반환
- */
-export function getCurrentChatKey() {
-    const charKey = getCurrentCharacterKey();
-    const chatFile = getCurrentChatFile();
-    return makeChatKey(charKey, chatFile);
+/** 프리셋 이름은 선택 목록의 숫자 인덱스와 달리 재시작·목록 변경 후에도 유지된다. */
+export function getScopeTargets(ctx = getContext()) {
+    const groupId = ctx.groupId;
+    const isGroup = groupId != null && groupId !== '';
+    const character = ctx.characters?.[ctx.characterId];
+    const group = isGroup ? ctx.groups?.find(g => String(g.id) === String(groupId)) : null;
+    const charKey = isGroup ? 'group_' + groupId : character?.avatar;
+    const chatFile = ctx.chatId ?? ctx.getCurrentChatId?.() ?? (isGroup ? group?.chat_id : character?.chat);
+    const preset = ctx.mainApi === 'openai'
+        ? ctx.getPresetManager?.('openai')?.getSelectedPresetName?.() ?? ctx.chatCompletionSettings?.preset_settings_openai
+        : null;
+    const targets = {
+        global: { key: 'global', name: '모든 채팅방' },
+        preset: { key: makePresetKey(preset), name: preset },
+        character: { key: charKey, name: isGroup ? group?.name : character?.name },
+        chat: { key: makeChatKey(charKey, chatFile), name: chatFile },
+    };
+    return SCOPES.map(scope => ({
+        ...scope,
+        ...targets[scope.id],
+        label: isGroup && scope.id === 'character' ? '그룹' : scope.label,
+    }));
 }
 
 // ===== 세트 풀 CRUD (글로벌) =====
@@ -204,7 +186,7 @@ export function getAllSets() {
 export function getSet(setId) {
     if (!setId) return null;
     const settings = getSettings();
-    return settings.sets?.[setId] || null;
+    return Object.hasOwn(settings.sets, setId) ? settings.sets[setId] : null;
 }
 
 /**
@@ -252,26 +234,20 @@ export function updateSet(setId, updates) {
  */
 export function deleteSet(setId) {
     const settings = getSettings();
-    if (!settings.sets[setId]) return false;
-
+    if (!Object.hasOwn(settings.sets, setId)) return false;
     delete settings.sets[setId];
-
-    // 모든 캐릭터 binding에서 제거
-    for (const charKey of Object.keys(settings.bindings.characters || {})) {
-        const arr = settings.bindings.characters[charKey];
-        if (Array.isArray(arr)) {
-            const idx = arr.indexOf(setId);
-            if (idx !== -1) arr.splice(idx, 1);
-            if (arr.length === 0) delete settings.bindings.characters[charKey];
-        }
+    for (const [key, rule] of Object.entries(settings.chatRules)) {
+        rule.excluded = rule.excluded.filter(id => id !== setId);
+        delete rule.once[setId];
+        pruneRule(settings, key);
     }
-    // 모든 채팅 binding에서 제거
-    for (const chatKey of Object.keys(settings.bindings.chats || {})) {
-        const arr = settings.bindings.chats[chatKey];
-        if (Array.isArray(arr)) {
-            const idx = arr.indexOf(setId);
-            if (idx !== -1) arr.splice(idx, 1);
-            if (arr.length === 0) delete settings.bindings.chats[chatKey];
+    const { bindings } = settings;
+    bindings.global = bindings.global.filter(id => id !== setId);
+    for (const map of [bindings.presets, bindings.characters, bindings.chats]) {
+        for (const [key, ids] of Object.entries(map)) {
+            if (!ids.includes(setId)) continue;
+            map[key] = ids.filter(id => id !== setId);
+            if (!map[key].length) delete map[key];
         }
     }
 
@@ -443,105 +419,169 @@ export function reorderSlots(setId, newSlotIds) {
     return true;
 }
 
-// ===== Binding (적용 매핑) =====
+// ===== 적용 매핑 =====
 
-/**
- * 특정 컨텍스트에 적용된 세트 ID 배열 반환
- * @param {'character'|'chat'} scope
- * @param {string} targetKey
- * @returns {string[]} setId 배열
- */
-export function getBindings(scope, targetKey) {
-    if (!targetKey) return [];
-    const settings = getSettings();
-    const bindings = scope === 'character'
-        ? settings.bindings.characters
-        : settings.bindings.chats;
-    return Array.isArray(bindings[targetKey]) ? [...bindings[targetKey]] : [];
+/** 전역은 단일 배열, 나머지 범위는 대상별 배열이다. 알 수 없는 범위에는 쓰지 않는다. */
+function bindingLocation(bindings, scope, targetKey) {
+    if (scope === 'global') return [bindings, 'global'];
+    const prop = SCOPES.find(s => s.id === scope)?.binding;
+    if (!prop || !targetKey) return [];
+    return [bindings[prop], targetKey];
 }
 
-/**
- * 세트를 컨텍스트에 적용 (binding 추가)
- */
-export function bindSet(scope, targetKey, setId) {
-    if (!targetKey || !setId) return false;
-    const settings = getSettings();
-    const set = settings.sets[setId];
-    if (!set) return false;
+export function getBindings(scope, targetKey, settings = getSettings()) {
+    const [map, key] = bindingLocation(settings.bindings, scope, targetKey);
+    return map && Object.hasOwn(map, key) ? [...map[key]] : [];
+}
 
-    const bindings = scope === 'character'
-        ? settings.bindings.characters
-        : settings.bindings.chats;
-    if (!Array.isArray(bindings[targetKey])) {
-        bindings[targetKey] = [];
-    }
-    if (!bindings[targetKey].includes(setId)) {
-        bindings[targetKey].push(setId);
+export function bindSet(scope, targetKey, setId) {
+    const settings = getSettings();
+    if (!Object.hasOwn(settings.sets, setId)) return false;
+    const [map, key] = bindingLocation(settings.bindings, scope, targetKey);
+    if (!map || key === '__proto__') return false;
+    if (!Object.hasOwn(map, key)) map[key] = [];
+    if (!map[key].includes(setId)) {
+        map[key].push(setId);
         save();
     }
     return true;
 }
 
-/**
- * 세트 적용 해제 (binding 제거)
- */
 export function unbindSet(scope, targetKey, setId) {
-    if (!targetKey || !setId) return false;
-    const settings = getSettings();
-    const bindings = scope === 'character'
-        ? settings.bindings.characters
-        : settings.bindings.chats;
-    const arr = bindings[targetKey];
-    if (!Array.isArray(arr)) return false;
-    const idx = arr.indexOf(setId);
-    if (idx === -1) return false;
-    arr.splice(idx, 1);
-    if (arr.length === 0) delete bindings[targetKey];
+    const [map, key] = bindingLocation(getSettings().bindings, scope, targetKey);
+    if (!map || !Object.hasOwn(map, key)) return false;
+    const idx = map[key].indexOf(setId);
+    if (idx < 0) return false;
+    map[key].splice(idx, 1);
+    if (!map[key].length && scope !== 'global') delete map[key];
     save();
     return true;
 }
 
-/**
- * 세트가 어느 컨텍스트에 적용되어 있는지 조회 (uses count)
- */
 export function getSetUsage(setId) {
-    const settings = getSettings();
-    let charCount = 0;
-    let chatCount = 0;
-
-    for (const arr of Object.values(settings.bindings.characters || {})) {
-        if (Array.isArray(arr) && arr.includes(setId)) charCount++;
-    }
-    for (const arr of Object.values(settings.bindings.chats || {})) {
-        if (Array.isArray(arr) && arr.includes(setId)) chatCount++;
-    }
-    return { charCount, chatCount, total: charCount + chatCount };
+    const { bindings } = getSettings();
+    const count = map => Object.values(map).filter(ids => ids.includes(setId)).length;
+    const globalCount = Number(bindings.global.includes(setId));
+    const presetCount = count(bindings.presets);
+    const charCount = count(bindings.characters);
+    const chatCount = count(bindings.chats);
+    return { globalCount, presetCount, charCount, chatCount, total: globalCount + presetCount + charCount + chatCount };
 }
 
-// ===== 채팅방 이름 변경 마이그레이션 =====
+// 임시 동작은 네 범위의 체크와 독립적이다. 예약마다 다른 ID를 발급해
+// 생성 중 사용자가 새로 예약한 항목을 이전 응답이 소모하지 않게 한다.
+export function getChatRule(key, settings = getSettings()) {
+    return key && Object.hasOwn(settings.chatRules, key)
+        ? settings.chatRules[key]
+        : { paused: false, excluded: [], once: {} };
+}
 
-/**
- * 채팅방 이름 변경 시 binding 키 이전
- */
-export function migrateChatKey(charKey, oldChatFile, newChatFile) {
-    if (!charKey || !oldChatFile || !newChatFile) return false;
-    if (oldChatFile === newChatFile) return false;
-
-    const oldKey = makeChatKey(charKey, oldChatFile);
-    const newKey = makeChatKey(charKey, newChatFile);
-    const settings = getSettings();
-
-    if (!settings.bindings.chats[oldKey]) return false;
-    if (settings.bindings.chats[newKey]) {
-        console.warn(`${LOG_PREFIX_DEV} 채팅방 이름 변경 마이그레이션 충돌: ${newKey}에 이미 binding 존재`);
-        return false;
-    }
-
-    settings.bindings.chats[newKey] = settings.bindings.chats[oldKey];
-    delete settings.bindings.chats[oldKey];
-    save();
-    console.log(`${LOG_PREFIX_DEV} 채팅방 binding 이전: ${oldKey} → ${newKey}`);
+function pruneRule(settings, key) {
+    const rule = settings.chatRules[key];
+    if (rule.paused || rule.excluded.length || Object.keys(rule.once).length) return false;
+    delete settings.chatRules[key];
     return true;
+}
+
+export function changeChatRule(key, action, id) {
+    if (!key || key === '__proto__') return false;
+    const settings = getSettings();
+    const rule = getChatRule(key, settings);
+    if (action === 'pause' || action === 'resume') {
+        rule.paused = action === 'pause';
+    } else {
+        if (!Object.hasOwn(settings.sets, id) || id === '__proto__') return false;
+        switch (action) {
+            case 'exclude':
+                if (!rule.excluded.includes(id)) rule.excluded.push(id);
+                delete rule.once[id];
+                break;
+            case 'restore':
+                rule.excluded = rule.excluded.filter(value => value !== id);
+                delete rule.once[id];
+                break;
+            case 'once':
+                rule.once[id] = generateId('once');
+                break;
+            case 'cancel':
+                delete rule.once[id];
+                break;
+            default:
+                return false;
+        }
+    }
+    settings.chatRules[key] = rule;
+    pruneRule(settings, key);
+    save();
+    return true;
+}
+
+export function finishOnce(key, tickets) {
+    const settings = getSettings();
+    const rule = settings.chatRules[key];
+    if (!rule) return false;
+    let changed = false;
+    for (const [id, ticket] of tickets) {
+        if (!Object.hasOwn(rule.once, id) || rule.once[id] !== ticket) continue;
+        delete rule.once[id];
+        changed = true;
+    }
+    if (changed) {
+        pruneRule(settings, key);
+        save();
+    }
+    return changed;
+}
+
+function moveRoom(settings, oldKey, newKey) {
+    if (!oldKey || !newKey || oldKey === newKey) return false;
+    const moved = moveBinding(settings.bindings.chats, oldKey, newKey);
+    if (!Object.hasOwn(settings.chatRules, oldKey)) return moved;
+    const dest = getChatRule(newKey, settings);
+    const source = settings.chatRules[oldKey];
+    settings.chatRules[newKey] = {
+        paused: source.paused || dest.paused,
+        excluded: [...new Set([...dest.excluded, ...source.excluded])],
+        once: { ...source.once, ...dest.once },
+    };
+    delete settings.chatRules[oldKey];
+    return true;
+}
+
+function roomKeys(settings) {
+    return new Set([...Object.keys(settings.bindings.chats), ...Object.keys(settings.chatRules)]);
+}
+
+// 이름 변경이 완료된 경우에만 이전한다. 기존 대상에 매핑이 있으면 순서를 유지해 합친다.
+function moveBinding(map, oldKey, newKey) {
+    if (!oldKey || !newKey || oldKey === newKey || !Object.hasOwn(map, oldKey)) return false;
+    map[newKey] = [...new Set([...(map[newKey] || []), ...map[oldKey]])];
+    delete map[oldKey];
+    return true;
+}
+
+export function migrateChatKey(charKey, oldFile, newFile) {
+    const moved = moveRoom(getSettings(), makeChatKey(charKey, oldFile), makeChatKey(charKey, newFile));
+    if (moved) save();
+    return moved;
+}
+
+export function migratePresetKey(oldName, newName) {
+    if (moveBinding(getSettings().bindings.presets, makePresetKey(oldName), makePresetKey(newName))) save();
+}
+
+export function migrateCharacterKey(oldAvatar, newAvatar) {
+    if (!oldAvatar || !newAvatar || oldAvatar === newAvatar) return;
+    const settings = getSettings();
+    const { characters } = settings.bindings;
+    let changed = moveBinding(characters, oldAvatar, newAvatar);
+    for (const key of roomKeys(settings)) {
+        if (key.startsWith(oldAvatar + '__')) {
+            moveRoom(settings, key, newAvatar + key.slice(oldAvatar.length));
+            changed = true;
+        }
+    }
+    if (changed) save();
 }
 
 // ===== 고아 binding 감지 =====
@@ -554,11 +594,11 @@ export function findOrphanedBindings() {
     const settings = getSettings();
     const result = { orphanedCharacters: [], orphanedChats: [] };
 
-    if (!characters || characters.length === 0) {
+    const { characters, groups } = getContext();
+    if (!characters?.length) {
         return result;
     }
 
-    const { groups } = getGroupContext();
     const validAvatars = new Set(characters.map(c => c.avatar));
     const validGroupKeys = new Set((groups || []).map(g => `group_${g.id}`));
 
@@ -568,16 +608,17 @@ export function findOrphanedBindings() {
         }
     }
 
-    for (const chatKey of Object.keys(settings.bindings.chats || {})) {
-        const idx = chatKey.indexOf('__');
-        if (idx === -1) {
-            result.orphanedChats.push(chatKey);
-            continue;
+    for (const chatKey of roomKeys(settings)) {
+        // avatar 파일명 자체에도 "__"가 있을 수 있다.
+        let valid = false;
+        for (let i = chatKey.indexOf('__'); i >= 0; i = chatKey.indexOf('__', i + 1)) {
+            const key = chatKey.slice(0, i);
+            if (validAvatars.has(key) || validGroupKeys.has(key)) {
+                valid = true;
+                break;
+            }
         }
-        const charKey = chatKey.substring(0, idx);
-        if (!validAvatars.has(charKey) && !validGroupKeys.has(charKey)) {
-            result.orphanedChats.push(chatKey);
-        }
+        if (!valid) result.orphanedChats.push(chatKey);
     }
 
     return result;
@@ -598,7 +639,8 @@ export function removeOrphanedBindings(charKeys = [], chatKeys = []) {
         }
     }
     for (const k of chatKeys) {
-        if (settings.bindings.chats[k]) {
+        if (settings.bindings.chats[k] || settings.chatRules[k]) {
+            delete settings.chatRules[k];
             delete settings.bindings.chats[k];
             removedChats++;
         }
@@ -616,85 +658,12 @@ export function removeOrphanedBindings(charKeys = [], chatKeys = []) {
 export function purgeAllData() {
     const settings = getSettings();
     const removedSets = Object.keys(settings.sets || {}).length;
-    const removedCharBindings = Object.keys(settings.bindings.characters || {}).length;
-    const removedChatBindings = Object.keys(settings.bindings.chats || {}).length;
     settings.sets = {};
-    settings.bindings = { characters: {}, chats: {} };
+    settings.tags = [];
+    settings.chatRules = {};
+    delete settings.characters;
+    delete settings.chats;
+    settings.bindings = structuredClone(DEFAULT_SETTINGS.bindings);
     save();
-    console.log(`${LOG_PREFIX_DEV} 전체 데이터 삭제: 세트 ${removedSets}개, 캐릭터 binding ${removedCharBindings}개, 채팅 binding ${removedChatBindings}개`);
-    return { removedSets, removedCharBindings, removedChatBindings };
-}
-
-// ===== 현재 컨텍스트 통합 요약 =====
-
-/**
- * 현재 채팅방에 적용 중인 모든 세트 통합 정보
- * 중복 세트(캐릭/채팅 양쪽 적용)는 양쪽 모두 표시하되, 합계는 중복 제거된 실제 주입 슬롯 수
- */
-export function getActiveSetsSummary() {
-    const settings = getSettings();
-    const charKey = getCurrentCharacterKey();
-    const chatKey = getCurrentChatKey();
-    const result = {
-        masterEnabled: !!settings.enabled,
-        characterKey: charKey,
-        chatKey: chatKey,
-        characterSets: [],
-        chatSets: [],
-        totalActiveSlots: 0,
-        duplicateSetIds: new Set(),  // 캐릭/채팅 양쪽에 동시 적용된 세트
-    };
-
-    const charSetIds = charKey ? getBindings('character', charKey) : [];
-    const chatSetIds = chatKey ? getBindings('chat', chatKey) : [];
-    const charIdSet = new Set(charSetIds);
-
-    // 중복 감지
-    for (const id of chatSetIds) {
-        if (charIdSet.has(id)) result.duplicateSetIds.add(id);
-    }
-
-    // 실제 주입 슬롯 수 계산 (중복 세트는 한 번만)
-    const countedSetIds = new Set();
-    const countSlots = (setId) => {
-        if (countedSetIds.has(setId)) return;
-        countedSetIds.add(setId);
-        const s = settings.sets[setId];
-        if (!s || !Array.isArray(s.slots)) return;
-        result.totalActiveSlots += s.slots.filter(sl => sl.enabled).length;
-    };
-
-    if (charKey) {
-        for (const id of charSetIds) {
-            const s = settings.sets[id];
-            if (!s) continue;
-            const activeSlotCount = (s.slots || []).filter(sl => sl.enabled).length;
-            result.characterSets.push({
-                id: s.id,
-                name: s.name,
-                totalSlots: (s.slots || []).length,
-                activeSlots: activeSlotCount,
-                isDuplicate: result.duplicateSetIds.has(s.id),
-            });
-            countSlots(id);
-        }
-    }
-
-    if (chatKey) {
-        for (const id of chatSetIds) {
-            const s = settings.sets[id];
-            if (!s) continue;
-            const activeSlotCount = (s.slots || []).filter(sl => sl.enabled).length;
-            result.chatSets.push({
-                id: s.id,
-                name: s.name,
-                totalSlots: (s.slots || []).length,
-                activeSlots: activeSlotCount,
-                isDuplicate: result.duplicateSetIds.has(s.id),
-            });
-            countSlots(id);
-        }
-    }
-
-    return result;
+    return { removedSets };
 }

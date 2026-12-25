@@ -1,10 +1,10 @@
 /**
- * Mini Prompt - UI HTML 템플릿 (v2: 글로벌 세트 풀 + 적용 매핑)
+ * Mini Prompt - UI HTML 템플릿
  */
 
-/**
- * 드로어 패널 - 글로벌 설정만 (슬림)
- */
+import { FONT_RANGE, MAX_BUDGET } from './constants.js';
+
+/** 드로어 패널 */
 export const DRAWER_HTML = `
 <div class="mcp-container">
     <div class="inline-drawer">
@@ -31,15 +31,44 @@ export const DRAWER_HTML = `
                     <i class="fa-solid fa-sliders"></i>
                     <span>Mini Prompt 열기</span>
                 </button>
-                <small class="mcp-hint">현재 채팅방·캐릭터에 세트를 적용하거나 세트를 편집합니다.</small>
+                <small class="mcp-hint">전역·프리셋·캐릭터·채팅방별로 세트를 적용하고 편집합니다.</small>
             </div>
 
             <hr class="mcp-hr">
 
-            <!-- 글로벌 설정 -->
+            <!-- 주입할 요청 -->
             <div class="mcp-section">
                 <div class="mcp-section-header">
-                    <b>글로벌 설정</b>
+                    <b>주입할 요청</b>
+                </div>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="mcp-inject-impersonate">
+                    <span>사칭(Impersonate)요청에도 주입</span>
+                </label>
+                <label class="checkbox_label">
+                    <input type="checkbox" id="mcp-inject-background">
+                    <span>확장·스크립트의 백그라운드 요청에도 주입</span>
+                </label>
+                <small class="mcp-hint">백그라운드 요청은 다른 확장의 요약이나 이미지 프롬프트처럼 채팅에 바로 보이지 않는 생성입니다. 답변, 스와이프, 이어쓰기와 슬래시 명령(QR)인 /gen, /sysgen에는 항상 주입합니다.</small>
+            </div>
+
+            <hr class="mcp-hr">
+
+            <!-- 최근 요청 기록 -->
+            <div class="mcp-section">
+                <details id="mcp-history">
+                    <summary class="mcp-history-title"><b>최근 요청에 들어간 세트</b><i class="fa-solid fa-chevron-down" aria-hidden="true"></i></summary>
+                    <small class="mcp-hint">최근 요청 5개에 주입된 내용입니다. 새로고침하면 지워집니다.</small>
+                    <div id="mcp-history-list"></div>
+                </details>
+            </div>
+
+            <hr class="mcp-hr">
+
+            <!-- 표시 및 편집 설정 -->
+            <div class="mcp-section">
+                <div class="mcp-section-header">
+                    <b>표시 및 편집 설정</b>
                 </div>
                 <label class="checkbox_label">
                     <input type="checkbox" id="mcp-show-tokens">
@@ -57,21 +86,48 @@ export const DRAWER_HTML = `
 
             <hr class="mcp-hr">
 
+            <div class="mcp-section">
+                <div class="mcp-section-header">
+                    <label for="mcp-font-scale"><b>글씨 크기</b></label>
+                    <output id="mcp-font-value" for="mcp-font-scale"></output>
+                </div>
+                <div class="mcp-setting-line">
+                    <input type="range" id="mcp-font-scale" min="${FONT_RANGE.min}" max="${FONT_RANGE.max}" step="5">
+                    <button type="button" class="menu_button mcp-small-btn" id="mcp-font-reset">기본값</button>
+                </div>
+                <small class="mcp-hint" id="mcp-font-sample">Mini Prompt 패널과 미리보기에 적용됩니다.</small>
+            </div>
+            <hr class="mcp-hr">
+            <div class="mcp-section">
+                <label for="mcp-token-budget"><b>Mini Prompt 토큰 예산</b></label>
+                <div class="mcp-setting-line">
+                    <input type="number" class="text_pole" id="mcp-token-budget" min="0" max="${MAX_BUDGET}" step="1" inputmode="numeric">
+                    <span>토큰</span>
+                </div>
+                <small class="mcp-hint">전체 주입량이 예산을 넘으면 패널에서 경고를 띄웁니다.</small>
+            </div>
+            <hr class="mcp-hr">
+
             <!-- 데이터 관리 -->
             <div class="mcp-section">
                 <div class="mcp-section-header">
                     <b>데이터 관리</b>
                 </div>
+                <div class="mcp-io-buttons">
+                    <button type="button" class="menu_button mcp-small-btn" id="mcp-backup-save"><i class="fa-solid fa-download"></i>전체 백업</button>
+                    <button type="button" class="menu_button mcp-small-btn" id="mcp-backup-open"><i class="fa-solid fa-upload"></i>전체 복원</button>
+                    <input type="file" id="mcp-backup-file" accept=".json" hidden>
+                </div>
                 <button type="button" class="menu_button mcp-small-btn" id="mcp-cleanup-orphan">
                     <i class="fa-solid fa-broom"></i>
                     <span>고아 적용 매핑 정리</span>
                 </button>
-                <small class="mcp-hint">삭제된 캐릭터/채팅의 적용 매핑만 정리합니다 (세트 자체는 안전).</small>
+                <small class="mcp-hint">삭제된 캐릭터·그룹에 연결된 매핑만 정리합니다.</small>
                 <button type="button" class="menu_button mcp-small-btn mcp-danger-btn" id="mcp-purge-all" style="margin-top:8px;">
                     <i class="fa-solid fa-triangle-exclamation"></i>
                     <span>전체 데이터 삭제</span>
                 </button>
-                <small class="mcp-hint">⚠️ 모든 세트와 적용 매핑을 삭제합니다.</small>
+                <small class="mcp-hint">모든 세트, 태그와 적용 매핑을 삭제합니다.</small>
             </div>
 
         </div>
@@ -84,27 +140,34 @@ export const DRAWER_HTML = `
  */
 export const POPUP_HTML = `
 <div class="mcp-popup-root">
-    <h3 class="mcp-popup-title">
-        <i class="fa-solid fa-sliders"></i>
-        Mini Prompt
-    </h3>
-
-    <!-- 활성 세트 요약 -->
-    <div class="mcp-summary-box" id="mcp-summary-box">
-        <div class="mcp-summary-header">
-            <i class="fa-solid fa-list-check"></i>
-            <b>현재 적용 중인 세트</b>
-        </div>
-        <div class="mcp-summary-content" id="mcp-summary-content">
-            <!-- 동적 렌더링 -->
+    <div class="mcp-popup-heading">
+        <h3 class="mcp-popup-title"><i class="fa-solid fa-sliders"></i> Mini Prompt</h3>
+        <div class="mcp-heading-actions">
+        <button type="button" class="menu_button mcp-small-btn" id="mcp-room-btn" aria-haspopup="dialog">
+            <i class="fa-solid fa-message"></i><span>이 채팅만</span>
+        </button>
+        <button type="button" class="menu_button mcp-small-btn" id="mcp-preview-btn">
+            <i class="fa-solid fa-eye"></i><span>주입 미리보기</span>
+        </button>
         </div>
     </div>
+    <section class="mcp-summary-box" aria-label="현재 적용 현황">
+        <details class="mcp-target-details">
+            <summary class="mcp-summary-header">
+                <b>현재 적용 현황 <i class="fa-solid fa-chevron-down" aria-hidden="true"></i></b>
+                <span id="mcp-summary-count" aria-live="polite"></span>
+            </summary>
+            <dl id="mcp-full-targets"></dl>
+        </details>
+        <div id="mcp-budget" role="status" hidden></div>
+        <div id="mcp-summary-content"></div>
+    </section>
 
     <!-- 메인 탭 -->
     <div class="mcp-main-tabs">
         <button type="button" class="menu_button mcp-main-tab-btn mcp-main-tab-active" data-main-tab="apply">
             <i class="fa-solid fa-link"></i>
-            <span>현재 채팅방에 적용</span>
+            <span>범위별 적용</span>
         </button>
         <button type="button" class="menu_button mcp-main-tab-btn" data-main-tab="manage">
             <i class="fa-solid fa-folder"></i>
@@ -114,11 +177,6 @@ export const POPUP_HTML = `
 
     <!-- 탭 1: 적용 -->
     <div class="mcp-tab-pane" id="mcp-tab-apply">
-        <div class="mcp-current-target">
-            <span id="mcp-current-target-label"></span>
-        </div>
-
-        <!-- 태그 필터 + 이름 검색 (아래 두 목록에 공통 적용) -->
         <div class="mcp-filter-bar">
             <select id="mcp-apply-tag-filter" class="text_pole mcp-filter-select" title="태그로 걸러보기"></select>
             <div class="mcp-filter-input-wrap">
@@ -130,38 +188,13 @@ export const POPUP_HTML = `
             </div>
         </div>
 
-        <!-- 캐릭터별 적용 -->
-        <div class="mcp-section">
-            <div class="mcp-section-header">
-                <b><i class="fa-solid fa-user"></i> 캐릭터에 적용</b>
-                <span class="mcp-token-info" id="mcp-char-bind-info"></span>
-            </div>
-            <div id="mcp-char-bind-list" class="mcp-bind-list">
-                <!-- 체크박스 목록 동적 -->
-            </div>
+        <div class="mcp-apply-table-wrap">
+            <table class="mcp-apply-table" aria-label="세트별 적용 범위">
+                <thead id="mcp-apply-head"></thead>
+                <tbody id="mcp-apply-rows"></tbody>
+            </table>
         </div>
-
-        <!-- 채팅방별 적용 -->
-        <div class="mcp-section">
-            <div class="mcp-section-header">
-                <b><i class="fa-solid fa-message"></i> 이 채팅방에만 적용</b>
-                <span class="mcp-token-info" id="mcp-chat-bind-info"></span>
-            </div>
-            <div id="mcp-chat-bind-list" class="mcp-bind-list">
-                <!-- 체크박스 목록 동적 -->
-            </div>
-        </div>
-
-        <hr class="mcp-hr">
-
-        <!-- 프리뷰 -->
-        <div class="mcp-section">
-            <button type="button" class="menu_button mcp-small-btn" id="mcp-preview-btn">
-                <i class="fa-solid fa-eye"></i>
-                <span>주입 프리뷰</span>
-            </button>
-            <small class="mcp-hint">캐릭터+채팅방 모든 활성 슬롯을 합친 최종 주입 결과를 확인합니다.</small>
-        </div>
+        <small class="mcp-hint">여러 범위에 체크해도 같은 세트는 한 번만 주입됩니다. 세트 이름을 누르면 편집할 수 있습니다.</small>
     </div>
 
     <!-- 탭 2: 세트 관리 -->
@@ -185,8 +218,8 @@ export const POPUP_HTML = `
         </div>
 
         <div class="mcp-section">
-            <div class="mcp-filter-bar">
-                <select id="mcp-manage-tag-filter" class="text_pole mcp-filter-select" title="태그로 걸러보기"></select>
+            <div class="mcp-filter-bar mcp-manage-filter">
+                <select id="mcp-manage-tag-filter" class="text_pole mcp-filter-select" aria-label="태그 분류별 세트 보기" title="태그 분류별 세트 보기"></select>
                 <button type="button" class="menu_button mcp-small-btn" id="mcp-tag-manage-btn" title="태그 만들기 / 이름 변경 / 삭제">
                     <i class="fa-solid fa-tags"></i>
                     <span>태그 관리</span>
@@ -264,11 +297,13 @@ export const POPUP_HTML = `
                     <i class="fa-solid fa-upload"></i>
                     <span>파일 불러오기</span>
                 </button>
+                <button type="button" class="menu_button mcp-small-btn" id="mcp-export-all">
+                    <i class="fa-solid fa-box-archive"></i><span>전체 백업</span>
+                </button>
                 <input type="file" id="mcp-import-file-input" accept=".json" style="display:none;">
             </div>
             <small class="mcp-hint">
-                내보내기: 선택된 세트만 JSON 파일로 저장됩니다.<br>
-                불러오기: 세트 풀에 추가됩니다. 옵션으로 현재 채팅방·캐릭터에 즉시 적용 가능.
+                파일 불러오기에서 세트 하나를 추가하거나 전체 백업을 복원합니다.
             </small>
         </div>
     </div>

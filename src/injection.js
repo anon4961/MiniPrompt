@@ -1,185 +1,131 @@
-/**
- * Mini Prompt - 프롬프트 주입 엔진 (v2: binding 기반)
- * CHAT_COMPLETION_PROMPT_READY 이벤트를 후킹하여 messages 배열에 직접 주입
- */
+/** Chat Completion의 완성된 메시지 배열에 Mini Prompt 슬롯을 한 번에 삽입한다. */
+import { LOG_PREFIX_DEV, ROLE_ORDER } from './constants.js';
+import { getContext, supportsOnce } from './context.js';
+import { getBindings, getScopeTargets, getSettings, getChatRule } from './storage.js';
+import { previewText } from './macros.js';
 
-import { eventSource, event_types } from '../../../../../script.js';
-import { LOG_PREFIX_DEV } from './constants.js';
-import {
-    getSettings,
-    getCurrentCharacterKey,
-    getCurrentChatKey,
-    getBindings,
-    getSet,
-} from './storage.js';
-import { substituteMacros } from './macros.js';
+const POSITION_ORDER = ['before_main', 'after_main', 'in_chat'];
 
-let _injectionListener = null;
+export function isActiveSlot(slot) {
+    return slot.enabled && !!slot.content.trim();
+}
 
-/**
- * 활성 슬롯 수집
- * 현재 채팅방에 binding된 모든 세트의 enabled 슬롯들 수집
- * 중복 세트(캐릭/채팅 양쪽)는 한 번만 포함 (캐릭터 쪽 우선)
- */
-function collectActiveSlots() {
-    const settings = getSettings();
-    if (!settings.enabled) return [];
+function compareSlots(a, b) {
+    const position = POSITION_ORDER.indexOf(a.position) - POSITION_ORDER.indexOf(b.position);
+    if (position || a.position !== 'in_chat') return position;
+    // ST의 최종 메시지 순서. 동률이면 범위 → 세트 적용 순서 → 드래그 순서 유지.
+    return b.depth - a.depth || a.order - b.order || ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role);
+}
 
-    const charKey = getCurrentCharacterKey();
-    const chatKey = getCurrentChatKey();
+const ONCE_SOURCE = { id: 'once', label: '다음 1회', icon: 'clock', name: '이번 채팅의 다음 응답만' };
+
+/** 요약, 마법봉, 미리보기, 실제 전송이 같은 대상과 중복 제거 규칙을 사용한다. */
+export function getActivePlan(ctx = getContext(), { allowOnce = supportsOnce(ctx) } = {}) {
+    const settings = getSettings(ctx);
+    const targets = getScopeTargets(ctx);
+    const chatKey = targets.find(t => t.id === 'chat').key;
+    const rule = getChatRule(chatKey, settings);
+    const excluded = new Set(rule.excluded);
+    const entries = new Map();
+    const setsByScope = new Map();
+    function collect(id, target) {
+        if (!Object.hasOwn(settings.sets, id)) return;
+        if (!entries.has(id)) {
+            const set = settings.sets[id];
+            const ticket = allowOnce && Object.hasOwn(rule.once, id) ? rule.once[id] : null;
+            entries.set(id, { set, sources: [], slots: set.slots.filter(isActiveSlot), ticket, excluded: excluded.has(id) });
+        }
+        if (target) entries.get(id).sources.push(target);
+    }
+    for (const target of targets) {
+        setsByScope.set(target.id, []);
+        for (const id of getBindings(target.id, target.key, settings)) collect(id, target);
+    }
+    if (allowOnce) {
+        for (const id of Object.keys(rule.once)) collect(id, null);
+    }
+
+    let paused = '';
+    if (!settings.enabled) paused = '확장 전체가 꺼져 있습니다.';
+    else if (ctx.mainApi !== 'openai') paused = 'Chat Completion에서만 주입됩니다.';
+    else if (!chatKey) paused = '채팅방을 열면 주입됩니다.';
+    else if (rule.paused) paused = '이 채팅에서 전체 꺼짐';
+
     const slots = [];
-    const seenSetIds = new Set();  // 중복 방지
-
-    // 캐릭터 binding 먼저 처리
-    if (charKey) {
-        const ids = getBindings('character', charKey);
-        for (const setId of ids) {
-            if (seenSetIds.has(setId)) continue;
-            const set = getSet(setId);
-            if (!set || !Array.isArray(set.slots)) continue;
-            seenSetIds.add(setId);
-            for (const slot of set.slots) {
-                if (!slot.enabled) continue;
-                if (!slot.content) continue;
-                slots.push({ ...slot, _scope: 'character', _setName: set.name });
-            }
+    let activeCount = 0;
+    for (const entry of entries.values()) {
+        const { set, ticket, sources } = entry;
+        if (entry.excluded && !ticket) continue;
+        const effective = entry.excluded ? [] : [...sources];
+        if (ticket) effective.push(ONCE_SOURCE);
+        // 체크박스의 원래 연결(sources)은 그대로 두고 요약에는 실제 적용만 표시한다.
+        if (!entry.excluded) {
+            for (const source of sources) setsByScope.get(source.id).push(entry);
+        }
+        if (paused || !entry.slots.length) continue;
+        activeCount++;
+        for (const slot of entry.slots) {
+            slots.push({ ...slot, setId: set.id, setName: set.name, sources: effective, ticket });
         }
     }
-
-    // 채팅 binding 처리 (캐릭터에 이미 있는 세트는 스킵)
-    if (chatKey) {
-        const ids = getBindings('chat', chatKey);
-        for (const setId of ids) {
-            if (seenSetIds.has(setId)) continue;  // 중복 스킵
-            const set = getSet(setId);
-            if (!set || !Array.isArray(set.slots)) continue;
-            seenSetIds.add(setId);
-            for (const slot of set.slots) {
-                if (!slot.enabled) continue;
-                if (!slot.content) continue;
-                slots.push({ ...slot, _scope: 'chat', _setName: set.name });
-            }
-        }
-    }
-
-    return slots;
+    slots.sort(compareSlots);
+    return { targets, setsByScope, entries, slots, activeCount, paused, chatKey, rule, allowOnce };
 }
 
-/**
- * 슬롯에 "주입 순서 등급" 부여
- * 작은 값 = 더 앞쪽(약한 영향), 큰 값 = 더 뒤쪽(강한 영향)
- *
- * 등급 체계:
- *   0: before_main (가장 앞)
- *   1: after_main (시스템 다음)
- *   2~: in_chat (depth가 큰 값일수록 작은 등급, depth=0이 가장 끝)
- *
- * in_chat의 경우 등급을 (1000 - depth)로 매겨서 큰 depth=작은 등급(앞쪽), depth 0 = 1000(가장 뒤)
- */
-function getInjectionRank(slot) {
-    if (slot.position === 'before_main') return 0;
-    if (slot.position === 'after_main') return 1;
-    // in_chat: depth가 클수록 앞쪽
-    const depth = Math.max(0, parseInt(slot.depth, 10) || 0);
-    return 1000 - depth;  // depth=0 → 1000, depth=10 → 990
-}
-
-/**
- * 슬롯 배열을 주입 순서대로 정렬 (안정 정렬: 같은 등급은 원래 순서 유지)
- */
-function sortSlotsByInjectionOrder(slots) {
-    return slots
-        .map((slot, idx) => ({ slot, idx, rank: getInjectionRank(slot) }))
-        .sort((a, b) => {
-            if (a.rank !== b.rank) return a.rank - b.rank;
-            return a.idx - b.idx;  // 안정 정렬
-        })
-        .map(item => item.slot);
-}
-
-/**
- * CHAT_COMPLETION_PROMPT_READY 이벤트 핸들러
- */
-function onPromptReady(eventData) {
-    try {
-        if (!eventData || !Array.isArray(eventData.chat)) return;
-        if (eventData.dryRun) return;
-
-        const slots = collectActiveSlots();
-        if (slots.length === 0) return;
-
-        const messages = eventData.chat;
-
-        for (const slot of slots) {
-            const content = substituteMacros(slot.content);
-            if (!content) continue;
-
-            const message = {
-                role: slot.role || 'system',
-                content: content,
-            };
-
-            if (slot.position === 'before_main') {
-                messages.unshift(message);
-            } else if (slot.position === 'after_main') {
-                if (messages.length > 0 && messages[0]?.role === 'system') {
-                    messages.splice(1, 0, message);
-                } else {
-                    messages.unshift(message);
-                }
-            } else {
-                // in_chat: depth 만큼 끝에서 역산
-                const depth = Math.max(0, parseInt(slot.depth, 10) || 0);
-                const insertIdx = Math.max(0, messages.length - depth);
-                messages.splice(insertIdx, 0, message);
-            }
-        }
-    } catch (e) {
-        console.error(`${LOG_PREFIX_DEV} 주입 중 오류:`, e);
-    }
-}
-
-export function startInjection() {
-    if (_injectionListener) {
-        console.warn(`${LOG_PREFIX_DEV} 주입 엔진 이미 실행 중`);
-        return;
-    }
-
-    const evName = event_types?.CHAT_COMPLETION_PROMPT_READY;
-    if (!evName) {
-        console.warn(`${LOG_PREFIX_DEV} CHAT_COMPLETION_PROMPT_READY 이벤트를 찾을 수 없음`);
-        return;
-    }
-
-    _injectionListener = onPromptReady;
-    eventSource.on(evName, _injectionListener);
-    console.log(`${LOG_PREFIX_DEV} 주입 엔진 시작`);
-}
-
-export function stopInjection() {
-    if (!_injectionListener) return;
-
-    const evName = event_types?.CHAT_COMPLETION_PROMPT_READY;
-    if (evName && typeof eventSource.removeListener === 'function') {
-        eventSource.removeListener(evName, _injectionListener);
-    }
-    _injectionListener = null;
-    console.log(`${LOG_PREFIX_DEV} 주입 엔진 중지`);
-}
-
-/**
- * 프리뷰용 - 실제 주입 순서대로 정렬해서 반환
- */
-export function getPreviewMessages() {
-    const slots = collectActiveSlots();
-    const sorted = sortSlotsByInjectionOrder(slots);
-    return sorted.map(slot => ({
-        role: slot.role || 'system',
-        content: substituteMacros(slot.content),
-        _label: slot.label,
-        _position: slot.position,
-        _depth: slot.depth,
-        _scope: slot._scope,
-        _setName: slot._setName,
+export function getPreviewMessages(ctx = getContext()) {
+    return getActivePlan(ctx).slots.map(slot => ({
+        ...slot, content: previewText(slot.content, ctx),
     }));
+}
+
+/**
+ * 모든 위치는 Mini Prompt 주입 전 배열 기준이다. 앞서 삽입한 슬롯 수가
+ * 다음 슬롯의 깊이를 바꾸거나, 같은 위치의 순서를 뒤집지 않게 한다.
+ * SillyTavern의 메시지 배열 참조와 기존 메시지의 부가 필드를 유지한다.
+ * 실제로 넣은 메시지와 그 슬롯을 돌려준다.
+ */
+export function injectSlots(chat, slots, substitute) {
+    const pieces = [];
+    if (!slots.length) return pieces;
+    const mainEnd = chat[0]?.role === 'system' ? 1 : 0;
+    const result = [];
+    let cursor = 0;
+    for (const slot of slots) {
+        let content;
+        try {
+            content = substitute(slot.content);
+        } catch (error) {
+            console.warn(LOG_PREFIX_DEV, '매크로 처리 실패로 슬롯 하나를 건너뜁니다.', error);
+            continue;
+        }
+        if (typeof content !== 'string' || !content.trim()) continue;
+        let index = 0;
+        if (slot.position === 'after_main') index = mainEnd;
+        if (slot.position === 'in_chat') {
+            index = Math.max(mainEnd, chat.length - slot.depth);
+            // 함수 호출과 연속된 tool 응답 사이를 분리하면 일부 API가 요청을 거절한다.
+            while (index > mainEnd && chat[index]?.role === 'tool') index--;
+        }
+        while (cursor < index) result.push(chat[cursor++]);
+        const message = { role: slot.role, content };
+        result.push(message);
+        pieces.push({ slot, message });
+    }
+    if (!pieces.length) return pieces;
+    while (cursor < chat.length) result.push(chat[cursor++]);
+    for (let i = 0; i < result.length; i++) chat[i] = result[i];
+    return pieces;
+}
+
+export function onPromptReady(data) {
+    if (data?.dryRun || !Array.isArray(data?.chat)) return;
+    try {
+        const ctx = getContext();
+        const { slots, chatKey, paused } = getActivePlan(ctx, { allowOnce: data.allowOnce === true });
+        const pieces = injectSlots(data.chat, slots, text => ctx.substituteParams(text));
+        const tickets = new Map(pieces.filter(p => p.slot.ticket).map(p => [p.slot.setId, p.slot.ticket]));
+        return { chatKey, tickets, pieces, paused };
+    } catch (error) {
+        console.error(LOG_PREFIX_DEV, '주입 중 오류', error);
+    }
 }

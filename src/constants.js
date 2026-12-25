@@ -1,12 +1,19 @@
 /**
  * Mini Prompt (MiniCustomPrompt)
- * 상수 및 기본값 정의 (v2: 글로벌 세트 풀 구조)
+ * 상수 및 기본값 정의
  */
 
 export const EXTENSION_NAME = 'MiniCustomPrompt';
 export const EXTENSION_DISPLAY_NAME = 'Mini Prompt';
 export const SETTINGS_KEY = 'MiniCustomPrompt';
-export const DATA_VERSION = 3;
+export const DATA_VERSION = 5;
+export const FONT_RANGE = { min: 80, max: 150 };
+export const MAX_BUDGET = 10000000;
+
+export function clampSetting(value, min, max, fallback) {
+    if (typeof value === 'string' && value.trim()) value = Number(value);
+    return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback;
+}
 export const EXPORT_TYPE = 'MiniCustomPrompt';
 
 // 로그 prefix
@@ -37,17 +44,53 @@ export const POSITION_LABELS = {
     'in_chat': 'In-chat @ Depth',
 };
 
-// 기본 설정 구조 (v3)
+// 목록·요약·중복 제거의 공통 순서
+export const SCOPES = [
+    { id: 'global', label: '전역', icon: 'globe', binding: 'global' },
+    { id: 'preset', label: '프리셋', icon: 'sliders', binding: 'presets' },
+    { id: 'character', label: '캐릭터', icon: 'user', binding: 'characters' },
+    { id: 'chat', label: '채팅방', icon: 'message', binding: 'chats' },
+];
+
+export const MAX_INJECTION_VALUE = 9999;
+export const ROLE_ORDER = ['assistant', 'user', 'system'];
+
+export function injectionNumber(value, fallback) {
+    if (typeof value === 'string' && value.trim()) value = Number(value);
+    if (!Number.isFinite(value)) return fallback;
+    return Math.max(0, Math.min(MAX_INJECTION_VALUE, Math.trunc(value)));
+}
+
+// 기존 설정과 가져온 파일에 동일한 규칙을 적용한다.
+export function normalizeSlot(slot) {
+    return {
+        label: typeof slot.label === 'string' ? slot.label : DEFAULT_SLOT.label,
+        enabled: slot.enabled === undefined || slot.enabled === true,
+        content: typeof slot.content === 'string' ? slot.content : '',
+        note: typeof slot.note === 'string' ? slot.note : '',
+        role: ROLE_ORDER.includes(slot.role) ? slot.role : DEFAULT_SLOT.role,
+        position: typeof slot.position === 'string' && Object.hasOwn(POSITION_LABELS, slot.position) ? slot.position : DEFAULT_SLOT.position,
+        depth: injectionNumber(slot.depth, DEFAULT_SLOT.depth),
+        order: injectionNumber(slot.order, DEFAULT_SLOT.order),
+    };
+}
+
+// 기본 설정 구조 (v5)
 export const DEFAULT_SETTINGS = {
     version: DATA_VERSION,
     enabled: true,                   // 마스터 스위치
     sets: {},                        // 글로벌 세트 풀: { setId: SetObject }
     tags: [],                        // 전역 태그 목록 (순서 유지, 빈 태그도 존재 가능)
     bindings: {                      // 적용 매핑
+        global: [],                  // 모든 채팅에 적용할 세트 ID
+        presets: {},                 // { "openai:프리셋 이름": ["setId"] }
         characters: {},              // { "avatar.png": ["setId1", "setId2"] }
         chats: {},                   // { "chatKey": ["setId3"] }
     },
+    chatRules: {},                  // 채팅방별 중지, 세트 제외, 다음 응답 예약
     ui: {
+        fontScale: 100,
+        tokenBudget: 0,              // 0이면 경고 끄기
         showTokenCount: true,
         confirmBeforeDelete: true,
         showSlotNotes: true,         // 슬롯 메모 입력란 표시 여부

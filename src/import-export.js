@@ -1,12 +1,14 @@
 /**
- * Mini Prompt - Export / Import (v2: 글로벌 풀)
+ * Mini Prompt - Export / Import
  */
 
+import { BACKUP_TYPE, readBackup } from './backup.js';
 import {
     EXPORT_TYPE,
     DATA_VERSION,
     LOG_PREFIX_DEV,
     generateId,
+    normalizeSlot,
 } from './constants.js';
 import {
     getSet,
@@ -56,15 +58,16 @@ function importFormatToSet(data) {
 
     const slots = data.prompts.map(p => ({
         id: generateId('slot'),
-        label: p.name || '이름 없음',
-        enabled: p.enabled !== false,
-        content: p.content || '',
-        note: typeof p.note === 'string' ? p.note : '',
-        role: ['system', 'user', 'assistant'].includes(p.role) ? p.role : 'system',
-        position: p.position_raw
-            || (p.injection_position === 1 ? 'in_chat' : 'before_main'),
-        depth: typeof p.injection_depth === 'number' ? p.injection_depth : 0,
-        order: typeof p.injection_order === 'number' ? p.injection_order : 100,
+        ...normalizeSlot({
+            label: p.name || '이름 없음',
+            enabled: p.enabled,
+            content: p.content,
+            note: p.note,
+            role: p.role,
+            position: p.position_raw || (Number(p.injection_position) === 1 ? 'in_chat' : 'before_main'),
+            depth: p.injection_depth,
+            order: p.injection_order,
+        }),
     }));
 
     // 파일에 태그가 있으면 메모 끝에 참고로만 남기고, 태그 자체는 붙이지 않음
@@ -142,12 +145,31 @@ export function parseImportJson(jsonString) {
     if (!data || typeof data !== 'object') {
         return { valid: false, error: '올바른 객체가 아닙니다' };
     }
+    if (data.type === BACKUP_TYPE) {
+        try {
+            readBackup(data);
+            return { valid: true, kind: 'backup', data };
+        } catch (e) {
+            return { valid: false, error: e.message };
+        }
+    }
     if (data.type !== EXPORT_TYPE) {
         return { valid: false, error: `Mini Prompt 파일이 아닙니다 (type: ${data.type || '없음'})` };
     }
     if (!Array.isArray(data.prompts)) {
         return { valid: false, error: 'prompts 배열이 없습니다' };
     }
+    if (data.name != null && typeof data.name !== 'string') {
+        return { valid: false, error: '세트 이름은 문자열이어야 합니다.' };
+    }
+    const badIndex = data.prompts.findIndex(p => !p || typeof p !== 'object' || Array.isArray(p)
+        || (p.content != null && typeof p.content !== 'string')
+        || (p.name != null && typeof p.name !== 'string')
+        || (p.enabled != null && typeof p.enabled !== 'boolean'));
+    if (badIndex >= 0) {
+        return { valid: false, error: (badIndex + 1) + '번째 슬롯의 형식이 잘못되었습니다.' };
+    }
+    data.name ||= 'Imported Set';
     return { valid: true, data };
 }
 
@@ -157,10 +179,10 @@ export function parseImportJson(jsonString) {
 export function checkImportConflict(parsedData) {
     if (!parsedData) return { hasConflict: false };
     const allSets = getAllSets();
-    const conflictSet = allSets.find(s => s.name === parsedData.name);
+    const conflicts = allSets.filter(s => s.name === parsedData.name);
     return {
-        hasConflict: !!conflictSet,
-        conflictSetName: conflictSet?.name || null,
+        hasConflict: conflicts.length > 0,
+        count: conflicts.length,
         importSetName: parsedData.name,
     };
 }
@@ -169,7 +191,7 @@ export function checkImportConflict(parsedData) {
  * Import 실행
  * @param {object} parsedData
  * @param {string} conflictMode - 'append' | 'overwrite' | 'rename'
- * @param {object} autoApply - { scope: 'character'|'chat', targetKey: string } | null
+ * @param {object} autoApply - { scope: 'global'|'preset'|'character'|'chat', targetKey: string } | null
  * @returns {{success: boolean, set?: object, error?: string}}
  */
 export function importSet(parsedData, conflictMode = 'rename', autoApply = null) {
@@ -177,7 +199,11 @@ export function importSet(parsedData, conflictMode = 'rename', autoApply = null)
         const newSet = importFormatToSet(parsedData);
         const settings = getSettings();
         const existingSets = Object.values(settings.sets || {});
-        const existingByName = existingSets.find(s => s.name === newSet.name);
+        const matches = existingSets.filter(s => s.name === newSet.name);
+        if (conflictMode === 'overwrite' && matches.length > 1) {
+            return { success: false, error: '같은 이름의 세트가 여러 개라 덮어쓸 대상을 구별할 수 없습니다.' };
+        }
+        const existingByName = matches[0];
 
         if (existingByName) {
             if (conflictMode === 'overwrite') {
@@ -192,9 +218,10 @@ export function importSet(parsedData, conflictMode = 'rename', autoApply = null)
                 addSetObject(newSet);
             } else {
                 // rename
+                const names = new Set(existingSets.map(s => s.name));
                 let counter = 2;
                 let candidate = `${newSet.name} (${counter})`;
-                while (existingSets.some(s => s.name === candidate)) {
+                while (names.has(candidate)) {
                     counter++;
                     candidate = `${newSet.name} (${counter})`;
                 }
@@ -206,7 +233,7 @@ export function importSet(parsedData, conflictMode = 'rename', autoApply = null)
         }
 
         // 자동 적용 옵션
-        if (autoApply && autoApply.scope && autoApply.targetKey) {
+        if (autoApply?.scope && (autoApply.scope === 'global' || autoApply.targetKey)) {
             bindSet(autoApply.scope, autoApply.targetKey, newSet.id);
         }
 

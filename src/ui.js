@@ -1,24 +1,29 @@
 /**
- * Mini Prompt - UI 컨트롤러 (v3: 글로벌 풀 + 적용 매핑 + 태그/검색/메모)
+ * Mini Prompt - UI 컨트롤러
  */
 
-import { getContext } from '../../../../extensions.js';
+import { getContext } from './context.js';
 import {
     EXTENSION_DISPLAY_NAME,
     LOG_PREFIX,
     LOG_PREFIX_DEV,
     POSITION_LABELS,
+    MAX_INJECTION_VALUE,
+    FONT_RANGE, MAX_BUDGET, clampSetting,
+    DEFAULT_SLOT,
+    injectionNumber,
     TAG_FILTER_ALL,
     TAG_FILTER_UNTAGGED,
     UNTAGGED_LABEL,
     createEmptySlot,
 } from './constants.js';
+import { backupStats, exportBackup, restoreBackup } from './backup.js';
+import { openRoomControls } from './chat-controls.js';
 import { DRAWER_HTML, POPUP_HTML } from './templates.js';
 import {
     getSettings,
     save,
-    getCurrentCharacterKey,
-    getCurrentChatKey,
+    getScopeTargets,
     getAllSets,
     getSet,
     addSet,
@@ -28,13 +33,11 @@ import {
     updateSlot,
     deleteSlot,
     reorderSlots,
-    getBindings,
     bindSet,
     unbindSet,
     getSetUsage,
     findOrphanedBindings,
     removeOrphanedBindings,
-    getActiveSetsSummary,
     purgeAllData,
     getAllTags,
     addTag,
@@ -43,8 +46,9 @@ import {
     getTagUsageCount,
     toggleSetTag,
 } from './storage.js';
-import { substituteMacros, estimateTokens } from './macros.js';
-import { getPreviewMessages } from './injection.js';
+import { previewText, estimateTokens } from './macros.js';
+import { getActivePlan, getPreviewMessages } from './injection.js';
+import { clearHistory, getHistory, onHistoryChange } from './history.js';
 import {
     exportSet,
     downloadAsFile,
@@ -53,6 +57,7 @@ import {
     importSet,
     checkImportConflict,
 } from './import-export.js';
+import { escapeHtml, historyHtml, renderBindings, renderSummary, scheduleBudget, updateWand, previewHtml } from './views.js';
 import { filterSets, searchAll, FIELD_LABELS } from './search.js';
 
 // UI 상태
@@ -74,20 +79,10 @@ let _applySearchDebounceTimer = null;
 
 // ===== 유틸 =====
 
-function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#039;');
-}
-
 function toast(message, severity = 'info') {
     try {
         if (typeof toastr !== 'undefined' && toastr[severity]) {
-            toastr[severity](message, EXTENSION_DISPLAY_NAME);
+            toastr[severity](message, EXTENSION_DISPLAY_NAME, { escapeHtml: true });
             return;
         }
     } catch (e) { /* fall through */ }
@@ -98,7 +93,8 @@ async function confirmDialog(message, title = EXTENSION_DISPLAY_NAME) {
     try {
         const ctx = getContext();
         if (ctx?.Popup?.show?.confirm) {
-            return await ctx.Popup.show.confirm(title, message);
+            const result = await ctx.Popup.show.confirm(title, message);
+            return result === (ctx.POPUP_RESULT?.AFFIRMATIVE ?? 1) || result === true;
         }
     } catch (e) { /* fall through */ }
     return window.confirm(typeof message === 'string' ? message.replace(/<[^>]+>/g, '') : String(message));
@@ -138,13 +134,18 @@ function populateTagFilter(selectId, currentValue) {
 
     const tags = getAllTags();
     const sets = getAllSets();
-    const untaggedCount = sets.filter(s => !Array.isArray(s.tags) || s.tags.length === 0).length;
+    let untaggedCount = 0;
+    const counts = new Map();
+    for (const set of sets) {
+        if (!set.tags.length) untaggedCount++;
+        for (const tag of set.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
 
     const opts = [
-        `<option value="${TAG_FILTER_ALL}">전체 (${sets.length})</option>`,
+        `<option value="${TAG_FILTER_ALL}">태그 분류별 세트 보기 • 전체(${sets.length})</option>`,
     ];
     for (const t of tags) {
-        const cnt = sets.filter(s => Array.isArray(s.tags) && s.tags.includes(t)).length;
+        const cnt = counts.get(t) ?? 0;
         opts.push(`<option value="${escapeHtml(t)}">${escapeHtml(t)} (${cnt})</option>`);
     }
     if (untaggedCount > 0) {
@@ -153,7 +154,8 @@ function populateTagFilter(selectId, currentValue) {
     select.innerHTML = opts.join('');
 
     // 현재 값이 유효하지 않으면 전체로 되돌림
-    const valid = [TAG_FILTER_ALL, TAG_FILTER_UNTAGGED, ...tags];
+    const valid = [TAG_FILTER_ALL, ...tags];
+    if (untaggedCount) valid.push(TAG_FILTER_UNTAGGED);
     select.value = valid.includes(currentValue) ? currentValue : TAG_FILTER_ALL;
     return select.value;
 }
@@ -171,175 +173,13 @@ function renderTagChips(tags) {
 // ===== 활성 세트 요약 =====
 
 function renderActiveSummary() {
-    const el = document.getElementById('mcp-summary-content');
-    if (!el) return;
-
-    const summary = getActiveSetsSummary();
-
-    if (!summary.masterEnabled) {
-        el.innerHTML = '<div class="mcp-summary-empty">⚠️ 확장 전체가 비활성화되어 있습니다 (드로어 메뉴에서 켜세요)</div>';
-        return;
-    }
-
-    const renderTags = (sets) => {
-        if (sets.length === 0) {
-            return '<span class="mcp-summary-empty-text">없음</span>';
-        }
-        return sets.map(s => {
-            const cls = s.isDuplicate ? 'mcp-summary-tag mcp-summary-tag-on mcp-summary-tag-dup' : 'mcp-summary-tag mcp-summary-tag-on';
-            const dupTitle = s.isDuplicate ? ' (캐릭터·채팅방 중복 — 1번만 주입됩니다)' : '';
-            return `<span class="${cls}" title="${escapeHtml(s.name)}${dupTitle}">${escapeHtml(s.name)}${s.isDuplicate ? ' <small>⚠</small>' : ''} <small>(${s.activeSlots}/${s.totalSlots})</small></span>`;
-        }).join(' ');
-    };
-
-    const dupCount = summary.duplicateSetIds?.size || 0;
-    const dupNote = dupCount > 0
-        ? `<div class="mcp-summary-dup-note">⚠ 중복 적용된 세트 ${dupCount}개는 1번만 주입됩니다</div>`
-        : '';
-
-    el.innerHTML = `
-        <div class="mcp-summary-row">
-            <span class="mcp-summary-label"><i class="fa-solid fa-user"></i> 캐릭터:</span>
-            <span class="mcp-summary-tags">${renderTags(summary.characterSets)}</span>
-        </div>
-        <div class="mcp-summary-row">
-            <span class="mcp-summary-label"><i class="fa-solid fa-message"></i> 채팅방:</span>
-            <span class="mcp-summary-tags">${renderTags(summary.chatSets)}</span>
-        </div>
-        <div class="mcp-summary-total">
-            합계: 실제 주입 슬롯 <b>${summary.totalActiveSlots}</b>개
-        </div>
-        ${dupNote}
-    `;
+    renderSummary(getActivePlan());
 }
 
-// ===== 탭 1: 적용 =====
-
-function updateCurrentTargetLabel() {
-    const charKey = getCurrentCharacterKey();
-    const chatKey = getCurrentChatKey();
-    const labelEl = document.getElementById('mcp-current-target-label');
-    if (!labelEl) return;
-    if (!charKey && !chatKey) {
-        labelEl.innerHTML = '⚠️ 캐릭터/채팅방을 선택해주세요';
-        return;
-    }
-    const lines = [];
-    if (charKey) lines.push(`캐릭터: <b>${escapeHtml(charKey)}</b>`);
-    if (chatKey) lines.push(`채팅방: <b>${escapeHtml(chatKey)}</b>`);
-    labelEl.innerHTML = lines.join('<br>');
-}
-
-/**
- * binding 체크박스 목록 렌더
- * @param {'character'|'chat'} scope
- */
-function renderBindList(scope) {
-    const listElId = scope === 'character' ? 'mcp-char-bind-list' : 'mcp-chat-bind-list';
-    const infoElId = scope === 'character' ? 'mcp-char-bind-info' : 'mcp-chat-bind-info';
-    const listEl = document.getElementById(listElId);
-    const infoEl = document.getElementById(infoElId);
-    if (!listEl) return;
-
-    const targetKey = scope === 'character' ? getCurrentCharacterKey() : getCurrentChatKey();
-    const allSets = getAllSets();
-
-    if (!targetKey) {
-        const what = scope === 'character' ? '캐릭터' : '채팅방';
-        listEl.innerHTML = `<div class="mcp-empty-msg">${what}이 선택되지 않았습니다.</div>`;
-        if (infoEl) infoEl.textContent = '';
-        return;
-    }
-
-    if (allSets.length === 0) {
-        listEl.innerHTML = '<div class="mcp-empty-msg">세트가 없습니다. "세트 관리" 탭에서 세트를 만드세요.</div>';
-        if (infoEl) infoEl.textContent = '';
-        return;
-    }
-
-    const boundIds = getBindings(scope, targetKey);
-
-    // 다른 스코프에 이미 적용된 세트 ID (중복 경고용)
-    const otherScope = scope === 'character' ? 'chat' : 'character';
-    const otherTargetKey = otherScope === 'character' ? getCurrentCharacterKey() : getCurrentChatKey();
-    const otherBoundIds = otherTargetKey ? new Set(getBindings(otherScope, otherTargetKey)) : new Set();
-
-    // 태그 필터 + 이름 검색 적용
-    const visibleSets = filterSets(allSets, uiState.applyTagFilter, uiState.applyNameQuery);
-
-    if (visibleSets.length === 0) {
-        listEl.innerHTML = '<div class="mcp-empty-msg">조건에 맞는 세트가 없습니다.</div>';
-        updateBindInfo(scope);
-        return;
-    }
-
-    // 정렬: 적용된 것 먼저, 그 다음 이름순
-    const sortedSets = [...visibleSets].sort((a, b) => {
-        const aBound = boundIds.includes(a.id);
-        const bBound = boundIds.includes(b.id);
-        if (aBound !== bBound) return aBound ? -1 : 1;
-        return a.name.localeCompare(b.name);
-    });
-
-    listEl.innerHTML = sortedSets.map(s => {
-        const checked = boundIds.includes(s.id);
-        const slotCount = (s.slots || []).length;
-        const activeCount = (s.slots || []).filter(sl => sl.enabled).length;
-        const isDupWithOther = otherBoundIds.has(s.id);
-        const dupBadge = (checked && isDupWithOther)
-            ? '<span class="mcp-bind-dup-badge" title="다른 곳에도 적용되어 있어 한 번만 주입됩니다">⚠ 중복</span>'
-            : '';
-        const tagsText = (Array.isArray(s.tags) && s.tags.length > 0) ? s.tags.join(', ') : UNTAGGED_LABEL;
-        const noteText = s.note ? `\n메모: ${s.note}` : '';
-        const noteIcon = s.note
-            ? '<i class="fa-solid fa-note-sticky mcp-bind-note-icon" title="메모 있음"></i>'
-            : '';
-        return `
-        <label class="mcp-bind-item ${checked ? 'mcp-bind-item-on' : ''}" title="${escapeHtml(s.name)}\n태그: ${escapeHtml(tagsText)}${escapeHtml(noteText)}">
-            <input type="checkbox" class="mcp-bind-checkbox" data-set-id="${escapeHtml(s.id)}" ${checked ? 'checked' : ''}>
-            <span class="mcp-bind-name">${escapeHtml(s.name)}</span>
-            ${noteIcon}
-            ${dupBadge}
-            <span class="mcp-bind-meta">${activeCount}/${slotCount} 슬롯</span>
-        </label>`;
-    }).join('');
-
-    // 체크박스 이벤트 바인딩
-    listEl.querySelectorAll('.mcp-bind-checkbox').forEach(cb => {
-        cb.addEventListener('change', () => {
-            const setId = cb.getAttribute('data-set-id');
-            if (!setId) return;
-            if (cb.checked) {
-                bindSet(scope, targetKey, setId);
-            } else {
-                unbindSet(scope, targetKey, setId);
-            }
-            renderActiveSummary();
-            // 양쪽 목록 모두 갱신 (중복 뱃지 동기화)
-            cb.closest('.mcp-bind-item')?.classList.toggle('mcp-bind-item-on', cb.checked);
-            renderBindList('character');
-            renderBindList('chat');
-        });
-    });
-
-    updateBindInfo(scope);
-}
-
-function updateBindInfo(scope) {
-    const infoElId = scope === 'character' ? 'mcp-char-bind-info' : 'mcp-chat-bind-info';
-    const infoEl = document.getElementById(infoElId);
-    if (!infoEl) return;
-    const targetKey = scope === 'character' ? getCurrentCharacterKey() : getCurrentChatKey();
-    if (!targetKey) {
-        infoEl.textContent = '';
-        return;
-    }
-    const boundIds = getBindings(scope, targetKey);
-    const filtering = uiState.applyTagFilter !== TAG_FILTER_ALL || !!uiState.applyNameQuery.trim();
-    const visibleCount = filterSets(getAllSets(), uiState.applyTagFilter, uiState.applyNameQuery).length;
-    infoEl.textContent = filtering
-        ? `${boundIds.length}개 적용됨 · ${visibleCount}개 표시 중`
-        : `${boundIds.length}개 적용됨`;
+function renderApplyTable(plan = getActivePlan()) {
+    const all = getAllSets();
+    const visible = filterSets(all, uiState.applyTagFilter, uiState.applyNameQuery);
+    renderBindings(plan, visible, all.length > 0);
 }
 
 // ===== 탭 2: 세트 관리 =====
@@ -407,53 +247,65 @@ function refreshSetTagsAndNote() {
     if (editBtn) editBtn.disabled = false;
 }
 
-function refreshSetMeta() {
-    const tokenInfo = document.getElementById('mcp-set-token-info');
-    const usageInfo = document.getElementById('mcp-set-usage-info');
-    const settings = getSettings();
-
-    if (!uiState.currentSetId) {
-        if (tokenInfo) tokenInfo.textContent = '';
-        if (usageInfo) usageInfo.textContent = '';
-        return;
-    }
-
-    const set = getSet(uiState.currentSetId);
-    if (!set) {
-        if (tokenInfo) tokenInfo.textContent = '';
-        if (usageInfo) usageInfo.textContent = '';
-        return;
-    }
-
-    if (usageInfo) {
-        const usage = getSetUsage(uiState.currentSetId);
-        if (usage.total === 0) {
-            usageInfo.textContent = '적용된 곳 없음';
-        } else {
-            const parts = [];
-            if (usage.charCount > 0) parts.push(`캐릭터 ${usage.charCount}개`);
-            if (usage.chatCount > 0) parts.push(`채팅방 ${usage.chatCount}개`);
-            usageInfo.textContent = '적용 중: ' + parts.join(', ');
-        }
-    }
-
-    if (tokenInfo && settings.ui?.showTokenCount) {
-        const totalTokens = (set.slots || [])
-            .filter(s => s.enabled)
-            .reduce((sum, s) => sum + estimateTokens(substituteMacros(s.content || '')), 0);
-        tokenInfo.textContent = `활성 슬롯 합계: ~${totalTokens} 토큰`;
-    } else if (tokenInfo) {
-        tokenInfo.textContent = '';
-    }
+function usageLabels(usage) {
+    const parts = [];
+    if (usage.globalCount) parts.push('전역');
+    if (usage.presetCount) parts.push(`프리셋 ${usage.presetCount}개`);
+    if (usage.charCount) parts.push(`캐릭터·그룹 ${usage.charCount}개`);
+    if (usage.chatCount) parts.push(`채팅방 ${usage.chatCount}개`);
+    return parts.join(' · ');
 }
 
-function renderSlotCard(slot) {
-    const settings = getSettings();
-    const tokenCount = settings.ui?.showTokenCount
-        ? estimateTokens(substituteMacros(slot.content || ''))
-        : null;
+function refreshSetMeta() {
+    const usage = document.getElementById('mcp-set-usage-info');
+    if (usage) {
+        usage.textContent = uiState.currentSetId
+            ? usageLabels(getSetUsage(uiState.currentSetId)) || '적용된 곳 없음'
+            : '';
+    }
+    scheduleTokenCounts();
+}
+
+// 빠르게 입력하거나 세트를 전환하면 예전 토큰 조회 결과는 버린다.
+let tokenTimer;
+let tokenRevision = 0;
+
+function scheduleTokenCounts(delay = 0) {
+    clearTimeout(tokenTimer);
+    const revision = ++tokenRevision;
+    const info = document.getElementById('mcp-set-token-info');
+    if (!info) return;
+    info.textContent = '';
+    if (!uiState.currentSetId || !getSettings().ui.showTokenCount) return;
+    tokenTimer = setTimeout(async () => {
+        const ctx = getContext();
+        const cards = Array.from(document.querySelectorAll('#mcp-slot-list .mcp-slot-card'));
+        const results = await Promise.all(cards.map(card => {
+            const content = card.querySelector('.mcp-slot-content').value;
+            return estimateTokens(previewText(content, ctx), ctx);
+        }));
+        if (revision !== tokenRevision || !info.isConnected) return;
+        let total = 0;
+        cards.forEach((card, i) => {
+            card.querySelector('.mcp-slot-token-info').textContent = `약 ${results[i]} 토큰`;
+            if (card.querySelector('.mcp-slot-enabled').checked) total += results[i];
+        });
+        info.textContent = `활성 슬롯 합계 · 약 ${total} 토큰`;
+    }, delay);
+}
+
+/** Gemini와 Claude는 배열 맨 앞에 이어진 System만 시스템 지시로 받는다. */
+function breaksSystemBlock({ position, role }) {
+    return position !== 'in_chat' && role !== 'system';
+}
+
+function roleHintText(position) {
+    const place = position === 'after_main' ? '바로 뒤에' : '이전에';
+    return `Gemini와 Claude를 사용하는 경우 맨 앞의 연속된 System 프롬프트만 시스템 지시로 처리됩니다. 이 조각프롬을 메인프롬프트 ${place} User/Assistant 지시로 넣는 경우, 뒤따르는 모든 시스템 프롬프트(페르소나, 캐릭터정보, 월드인포 등)가 User role로 들어가 프리셋의 구조가 크게 바뀌게 됩니다. 따라서 System role로 두는 것을 권장합니다.`;
+}
+
+function renderSlotCard(slot, showNotes) {
     const isInChat = slot.position === 'in_chat';
-    const showNotes = settings.ui?.showSlotNotes !== false;
     const cardCls = slot.enabled ? 'mcp-slot-card' : 'mcp-slot-card mcp-slot-disabled';
 
     return `
@@ -483,15 +335,25 @@ function renderSlotCard(slot) {
                 </label>
                 <label class="mcp-slot-radio">
                     <input type="radio" name="mcp-pos-${escapeHtml(slot.id)}" class="mcp-slot-position" value="in_chat" ${slot.position === 'in_chat' ? 'checked' : ''}>
-                    <span title="주의: 같은 depth라도 작가노트보다 더 마지막 위치에 들어갑니다">${escapeHtml(POSITION_LABELS.in_chat)}</span>
-                    <input type="number" class="text_pole mcp-slot-depth" min="0" max="100" value="${escapeHtml(String(slot.depth || 0))}" ${isInChat ? '' : 'disabled'}>
-                    <span class="mcp-slot-as-label">as</span>
-                    <select class="text_pole mcp-slot-role">
-                        <option value="system" ${slot.role === 'system' ? 'selected' : ''}>System</option>
-                        <option value="user" ${slot.role === 'user' ? 'selected' : ''}>User</option>
-                        <option value="assistant" ${slot.role === 'assistant' ? 'selected' : ''}>Assistant</option>
-                    </select>
+                    <span>${escapeHtml(POSITION_LABELS.in_chat)}</span>
                 </label>
+                <div class="mcp-injection-fields">
+                    <label>Depth
+                        <input type="number" class="text_pole mcp-slot-depth" min="0" max="${MAX_INJECTION_VALUE}" step="1" value="${slot.depth}" ${isInChat ? '' : 'disabled'}>
+                    </label>
+                    <label>Order
+                        <input type="number" class="text_pole mcp-slot-order" min="0" max="${MAX_INJECTION_VALUE}" step="1" value="${slot.order}" ${isInChat ? '' : 'disabled'}>
+                    </label>
+                    <label>역할
+                        <select class="text_pole mcp-slot-role">
+                            <option value="system" ${slot.role === 'system' ? 'selected' : ''}>System</option>
+                            <option value="user" ${slot.role === 'user' ? 'selected' : ''}>User</option>
+                            <option value="assistant" ${slot.role === 'assistant' ? 'selected' : ''}>Assistant</option>
+                        </select>
+                    </label>
+                </div>
+                <small class="mcp-order-hint" ${isInChat ? '' : 'hidden'}>Depth 0은 맨 끝입니다. 같은 깊이의 Mini Prompt 조각은 Order가 작을수록 앞에 옵니다. 기본값은 100입니다.</small>
+                <small class="mcp-role-hint" ${breaksSystemBlock(slot) ? '' : 'hidden'}><i class="fa-solid fa-triangle-exclamation"></i> <span>${roleHintText(slot.position)}</span></small>
             </div>
         </div>
         <textarea class="text_pole mcp-slot-content" rows="4" placeholder="여기에 주입할 프롬프트를 입력하세요. {{char}}, {{user}} 등 매크로 사용 가능">${escapeHtml(slot.content || '')}</textarea>
@@ -501,7 +363,7 @@ function renderSlotCard(slot) {
             <input type="text" class="text_pole mcp-slot-note" value="${escapeHtml(slot.note || '')}" placeholder="메모 — 어떤 경우에 쓰는지 (주입 안 됨)">
         </div>` : ''}
         <div class="mcp-slot-footer">
-            <span class="mcp-slot-token-info">${tokenCount !== null ? `~${tokenCount} 토큰` : ''}</span>
+            <span class="mcp-slot-token-info"></span>
         </div>
     </div>
 </div>`;
@@ -524,7 +386,8 @@ function refreshSlotList() {
         return;
     }
 
-    listEl.innerHTML = set.slots.map(renderSlotCard).join('');
+    const showNotes = getSettings().ui.showSlotNotes;
+    listEl.innerHTML = set.slots.map(slot => renderSlotCard(slot, showNotes)).join('');
     bindSlotCardEvents();
     setupSortable(listEl);
 }
@@ -549,57 +412,64 @@ function bindSlotCardEvents() {
 
         const labelInput = card.querySelector('.mcp-slot-label');
         if (labelInput) {
-            labelInput.addEventListener('change', () => {
+            labelInput.addEventListener('input', () => {
                 handleSlotUpdate(slotId, { label: labelInput.value });
+                renderActiveSummary();
             });
         }
 
         const roleSelect = card.querySelector('.mcp-slot-role');
+        const updateRoleHint = () => {
+            const position = card.querySelector('.mcp-slot-position:checked')?.value;
+            const hint = card.querySelector('.mcp-role-hint');
+            hint.hidden = !breaksSystemBlock({ position, role: roleSelect.value });
+            hint.querySelector('span').textContent = roleHintText(position);
+        };
         if (roleSelect) {
             roleSelect.addEventListener('change', () => {
                 handleSlotUpdate(slotId, { role: roleSelect.value });
+                updateRoleHint();
             });
         }
 
         const posRadios = card.querySelectorAll('.mcp-slot-position');
         const depthInput = card.querySelector('.mcp-slot-depth');
+        const orderInput = card.querySelector('.mcp-slot-order');
         posRadios.forEach(radio => {
             radio.addEventListener('change', () => {
                 if (!radio.checked) return;
-                const newPos = radio.value;
-                handleSlotUpdate(slotId, { position: newPos });
-                if (depthInput) depthInput.disabled = (newPos !== 'in_chat');
+                handleSlotUpdate(slotId, { position: radio.value });
+                const disabled = radio.value !== 'in_chat';
+                depthInput.disabled = orderInput.disabled = disabled;
+                card.querySelector('.mcp-order-hint').hidden = disabled;
+                updateRoleHint();
             });
         });
 
-        if (depthInput) {
-            depthInput.addEventListener('change', () => {
-                const v = Math.max(0, parseInt(depthInput.value, 10) || 0);
-                handleSlotUpdate(slotId, { depth: v });
-            });
+        for (const [field, input] of [['depth', depthInput], ['order', orderInput]]) {
+            const persist = () => {
+                const value = injectionNumber(input.value, DEFAULT_SLOT[field]);
+                handleSlotUpdate(slotId, { [field]: value });
+                return value;
+            };
+            input.addEventListener('input', persist);
+            input.addEventListener('change', () => { input.value = persist(); });
         }
 
         const contentArea = card.querySelector('.mcp-slot-content');
-        const tokenInfo = card.querySelector('.mcp-slot-token-info');
-        if (contentArea) {
-            contentArea.addEventListener('input', () => {
-                if (tokenInfo) {
-                    const settings = getSettings();
-                    if (settings.ui?.showTokenCount) {
-                        const t = estimateTokens(substituteMacros(contentArea.value || ''));
-                        tokenInfo.textContent = `~${t} 토큰`;
-                    }
-                }
-            });
-            contentArea.addEventListener('change', () => {
-                handleSlotUpdate(slotId, { content: contentArea.value });
-                refreshSetMeta();
-            });
-        }
+        let hasContent = !!contentArea.value.trim();
+        contentArea.addEventListener('input', () => {
+            handleSlotUpdate(slotId, { content: contentArea.value });
+            const next = !!contentArea.value.trim();
+            if (hasContent !== next) renderActiveSummary();
+            else if (enabledInput?.checked) scheduleBudget(null, 350);
+            hasContent = next;
+            scheduleTokenCounts(300);
+        });
 
         const noteInput = card.querySelector('.mcp-slot-note');
         if (noteInput) {
-            noteInput.addEventListener('change', () => {
+            noteInput.addEventListener('input', () => {
                 handleSlotUpdate(slotId, { note: noteInput.value });
             });
         }
@@ -645,7 +515,12 @@ function setupSortable(listEl) {
             axis: 'y',
             tolerance: 'pointer',
             placeholder: 'mcp-sortable-placeholder',
-            helper: 'clone',
+            // 복제본의 라디오가 같은 이름이면 원본의 선택이 풀린다.
+            helper: (_event, card) => {
+                const clone = card.clone();
+                clone.find('[name]').removeAttr('name');
+                return clone;
+            },
             forcePlaceholderSize: true,
             cursor: 'grabbing',
             opacity: 0.7,
@@ -655,6 +530,7 @@ function setupSortable(listEl) {
                     const newOrder = Array.from(cards).map(c => c.getAttribute('data-slot-id')).filter(Boolean);
                     if (uiState.currentSetId) {
                         reorderSlots(uiState.currentSetId, newOrder);
+                        renderActiveSummary();
                     }
                 } catch (e) {
                     console.error(`${LOG_PREFIX_DEV} sortable update 오류:`, e);
@@ -680,11 +556,9 @@ function destroySortable() {
 
 // ===== 팝업 갱신 =====
 
-function refreshApplyTab() {
-    updateCurrentTargetLabel();
+function refreshApplyTab(plan = getActivePlan()) {
     uiState.applyTagFilter = populateTagFilter('mcp-apply-tag-filter', uiState.applyTagFilter) || TAG_FILTER_ALL;
-    renderBindList('character');
-    renderBindList('chat');
+    renderApplyTable(plan);
 }
 
 function refreshManageTab() {
@@ -697,9 +571,10 @@ function refreshManageTab() {
 }
 
 function refreshPopup() {
-    renderActiveSummary();
+    const plan = getActivePlan();
+    renderSummary(plan);
     if (uiState.currentMainTab === 'apply') {
-        refreshApplyTab();
+        refreshApplyTab(plan);
     } else {
         refreshManageTab();
     }
@@ -841,7 +716,7 @@ async function showSetTagsDialog() {
 </div>`;
     };
 
-    const bind = () => {
+    const bind = (rowsOnly = false) => {
         document.querySelectorAll('.mcp-tagdlg-cb').forEach(cb => {
             cb.addEventListener('change', () => {
                 const tag = cb.getAttribute('data-tag');
@@ -851,12 +726,16 @@ async function showSetTagsDialog() {
                 refreshSetTagsAndNote();
             });
         });
+        if (rowsOnly) return;
         const addBtn = document.getElementById('mcp-tagdlg-add');
         const newInput = document.getElementById('mcp-tagdlg-new');
         const doAdd = () => {
             const name = (newInput?.value || '').trim();
             if (!name) return;
-            addTag(name);
+            if (getSet(uiState.currentSetId).tags.includes(name)) {
+                toast('이미 이 세트에 지정한 태그입니다.', 'info');
+                return;
+            }
             toggleSetTag(uiState.currentSetId, name);
             if (newInput) newInput.value = '';
             // 목록 다시 그리기
@@ -868,7 +747,7 @@ async function showSetTagsDialog() {
                         <input type="checkbox" class="mcp-tagdlg-cb" data-tag="${escapeHtml(t)}" ${cur.tags?.includes(t) ? 'checked' : ''}>
                         <span class="mcp-bind-name">${escapeHtml(t)}</span>
                     </label>`).join('');
-                bind();
+                bind(true);
             }
             refreshSetTagsAndNote();
         };
@@ -885,7 +764,7 @@ async function showSetTagsDialog() {
         if (ctx?.Popup) {
             const popup = new ctx.Popup(buildHtml(), ctx.POPUP_TYPE.TEXT, '', { okButton: '완료' });
             const p = popup.show();
-            setTimeout(bind, 60);
+            bind();
             await p;
         } else {
             await textDialog('이 환경에서는 태그 편집 창을 열 수 없습니다.');
@@ -908,10 +787,19 @@ async function showTagManageDialog() {
         if (tags.length === 0) {
             return '<div class="mcp-search-empty">태그가 없습니다.</div>';
         }
+        const names = new Map(tags.map(tag => [tag, []]));
+        for (const set of getAllSets()) {
+            for (const tag of set.tags) names.get(tag)?.push(set.name);
+        }
         return tags.map(t => `
             <div class="mcp-bind-item mcp-tagmgr-item">
-                <span class="mcp-bind-name">${escapeHtml(t)}</span>
-                <span class="mcp-bind-meta">${getTagUsageCount(t)}개 세트</span>
+                <details>
+                    <summary>
+                        <span class="mcp-bind-name">${escapeHtml(t)}</span>
+                        <span class="mcp-bind-meta">${names.get(t).length}개 세트 <i class="fa-solid fa-chevron-down"></i></span>
+                    </summary>
+                    <small>${names.get(t).map(escapeHtml).join(' · ') || '연결된 세트가 없습니다.'}</small>
+                </details>
                 <button type="button" class="menu_button mcp-icon-btn mcp-tagmgr-rename" data-tag="${escapeHtml(t)}" title="이름 변경">
                     <i class="fa-solid fa-pencil"></i>
                 </button>
@@ -923,7 +811,7 @@ async function showTagManageDialog() {
 
     const html = `
 <div class="mcp-dialog-content">
-    <p>태그를 만들거나 정리합니다. <b>태그를 삭제해도 세트는 삭제되지 않습니다.</b></p>
+    <p>태그를 누르면 세트 이름이 펼쳐집니다. 태그를 삭제해도 세트는 유지됩니다.</p>
     <div class="mcp-bind-list mcp-tagmgr-list">${buildList()}</div>
     <div class="mcp-filter-bar" style="margin-top:10px;">
         <input type="text" id="mcp-tagmgr-new" class="text_pole flex1" placeholder="새 태그 이름">
@@ -937,15 +825,15 @@ async function showTagManageDialog() {
         const listEl = document.querySelector('.mcp-tagmgr-list');
         if (!listEl) return;
         listEl.innerHTML = buildList();
-        bind();
+        bind(true);
     };
 
-    const bind = () => {
+    const bind = (rowsOnly = false) => {
         document.querySelectorAll('.mcp-tagmgr-rename').forEach(btn => {
             btn.addEventListener('click', async () => {
                 const tag = btn.getAttribute('data-tag');
                 if (!tag) return;
-                const next = await inputDialog(`"${tag}" 의 새 이름:`, tag);
+                const next = await inputDialog(`"${escapeHtml(tag)}" 의 새 이름:`, tag);
                 if (!next || !next.trim() || next.trim() === tag) return;
                 const ok = renameTag(tag, next.trim());
                 if (!ok) {
@@ -964,8 +852,8 @@ async function showTagManageDialog() {
                 const settings = getSettings();
                 if (settings.ui?.confirmBeforeDelete) {
                     const msg = used > 0
-                        ? `태그 "${tag}" 를 삭제합니다.\n${used}개 세트에서 이 태그만 제거되며, 세트 자체는 삭제되지 않습니다.`
-                        : `태그 "${tag}" 를 삭제합니다.`;
+                        ? `태그 "${escapeHtml(tag)}" 를 삭제합니다.<br>${used}개 세트에서 이 태그만 제거되며, 세트 자체는 삭제되지 않습니다.`
+                        : `태그 "${escapeHtml(tag)}" 를 삭제합니다.`;
                     const ok = await confirmDialog(msg);
                     if (!ok) return;
                 }
@@ -974,6 +862,7 @@ async function showTagManageDialog() {
                 toast(`태그 삭제됨 (세트 ${affected}개에서 제거)`, 'success');
             });
         });
+        if (rowsOnly) return;
         const addBtn = document.getElementById('mcp-tagmgr-add');
         const newInput = document.getElementById('mcp-tagmgr-new');
         const doAdd = () => {
@@ -999,7 +888,7 @@ async function showTagManageDialog() {
         if (ctx?.Popup) {
             const popup = new ctx.Popup(html, ctx.POPUP_TYPE.TEXT, '', { okButton: '완료' });
             const p = popup.show();
-            setTimeout(bind, 60);
+            bind();
             await p;
         } else {
             await textDialog('이 환경에서는 태그 관리 창을 열 수 없습니다.');
@@ -1009,7 +898,6 @@ async function showTagManageDialog() {
     }
 
     refreshManageTab();
-    refreshApplyTab();
     renderActiveSummary();
 }
 
@@ -1046,13 +934,41 @@ function bindPopupControls() {
         });
     });
 
+    document.querySelector('.mcp-popup-root').addEventListener('click', event => {
+        if (event.target.closest('#mcp-room-btn, [data-room-note]')) {
+            openRoomControls(onContextChanged);
+            return;
+        }
+        const button = event.target.closest('[data-edit-set]');
+        if (!button) return;
+        uiState.currentSetId = button.dataset.editSet;
+        uiState.manageTagFilter = TAG_FILTER_ALL;
+        switchMainTab('manage');
+        document.getElementById('mcp-set-select')?.focus();
+    });
+
+    // 행을 다시 정렬하지 않아 여러 칸을 연속 체크해도 같은 세트가 유지된다.
+    document.getElementById('mcp-apply-rows').addEventListener('change', event => {
+        const checkbox = event.target.closest('.mcp-bind-checkbox');
+        if (!checkbox) return;
+        const { scope, target } = checkbox.dataset;
+        const current = getScopeTargets().find(t => t.id === scope);
+        if (!current?.key || current.key !== target) {
+            refreshPopup();
+            return;
+        }
+        const setId = checkbox.closest('[data-set-id]').dataset.setId;
+        const change = checkbox.checked ? bindSet : unbindSet;
+        if (change(scope, target, setId)) renderActiveSummary();
+        else refreshPopup();
+    });
+
     // --- 적용 탭: 태그 필터 + 이름 검색 ---
     const applyTagFilter = document.getElementById('mcp-apply-tag-filter');
     if (applyTagFilter) {
         applyTagFilter.addEventListener('change', () => {
             uiState.applyTagFilter = applyTagFilter.value || TAG_FILTER_ALL;
-            renderBindList('character');
-            renderBindList('chat');
+            renderApplyTable();
         });
     }
     const applyNameSearch = document.getElementById('mcp-apply-name-search');
@@ -1062,8 +978,7 @@ function bindPopupControls() {
             clearTimeout(_applySearchDebounceTimer);
             _applySearchDebounceTimer = setTimeout(() => {
                 uiState.applyNameQuery = applyNameSearch.value;
-                renderBindList('character');
-                renderBindList('chat');
+                renderApplyTable();
             }, 200);
         });
     }
@@ -1072,8 +987,7 @@ function bindPopupControls() {
         applySearchClear.addEventListener('click', () => {
             uiState.applyNameQuery = '';
             if (applyNameSearch) applyNameSearch.value = '';
-            renderBindList('character');
-            renderBindList('chat');
+            renderApplyTable();
         });
     }
 
@@ -1132,9 +1046,11 @@ function bindPopupControls() {
     // --- 세트 메모 ---
     const setNote = document.getElementById('mcp-set-note');
     if (setNote) {
+        setNote.addEventListener('input', () => {
+            if (uiState.currentSetId) updateSet(uiState.currentSetId, { note: setNote.value });
+        });
         setNote.addEventListener('change', () => {
             if (!uiState.currentSetId) return;
-            updateSet(uiState.currentSetId, { note: setNote.value });
             refreshSetSelect();
             const sel = document.getElementById('mcp-set-select');
             if (sel) sel.value = uiState.currentSetId;
@@ -1167,10 +1083,6 @@ function bindPopupControls() {
                 }
                 refreshManageTab();
                 renderActiveSummary();
-                // 적용 탭이 열려있을 수도 있으니 갱신
-                if (document.getElementById('mcp-char-bind-list')) {
-                    refreshApplyTab();
-                }
                 toast('세트가 추가되었습니다', 'success');
             }
         });
@@ -1205,12 +1117,9 @@ function bindPopupControls() {
             const usage = getSetUsage(uiState.currentSetId);
             const settings = getSettings();
             if (settings.ui?.confirmBeforeDelete) {
-                let msg = `세트 "${set.name}"을(를) 삭제하시겠습니까?\n슬롯도 모두 삭제됩니다.`;
+                let msg = `세트 "${escapeHtml(set.name)}"을(를) 삭제하시겠습니까?<br>슬롯도 모두 삭제됩니다.`;
                 if (usage.total > 0) {
-                    msg += `\n\n⚠️ 이 세트는 현재 적용 중입니다:\n`;
-                    if (usage.charCount > 0) msg += `- 캐릭터 ${usage.charCount}개\n`;
-                    if (usage.chatCount > 0) msg += `- 채팅방 ${usage.chatCount}개\n`;
-                    msg += `삭제하면 모든 적용 매핑도 함께 제거됩니다.`;
+                    msg += `<br><br>적용 중인 범위 · ${usageLabels(usage)}<br>모든 적용 매핑도 함께 제거됩니다.`;
                 }
                 const ok = await confirmDialog(msg);
                 if (!ok) return;
@@ -1219,10 +1128,6 @@ function bindPopupControls() {
             uiState.currentSetId = null;
             refreshManageTab();
             renderActiveSummary();
-            // 적용 탭도 갱신 필요
-            if (document.getElementById('mcp-char-bind-list')) {
-                refreshApplyTab();
-            }
             toast('세트가 삭제되었습니다', 'success');
         });
     }
@@ -1251,14 +1156,14 @@ function bindPopupControls() {
             const set = getSet(uiState.currentSetId);
             if (!set || !Array.isArray(set.slots) || set.slots.length === 0) return;
             const allOn = set.slots.every(s => s.enabled);
-            for (const s of set.slots) {
-                updateSlot(uiState.currentSetId, s.id, { enabled: !allOn });
-            }
+            updateSet(set.id, { slots: set.slots.map(slot => ({ ...slot, enabled: !allOn })) });
             refreshSlotList();
             refreshSetMeta();
             renderActiveSummary();
         });
     }
+
+    document.getElementById('mcp-export-all').addEventListener('click', saveBackup);
 
     // Export
     const exportBtn = document.getElementById('mcp-export-btn');
@@ -1306,12 +1211,72 @@ function bindPopupControls() {
 
 // ===== Import 처리 =====
 
-async function handleImportFile(file) {
+function saveBackup() {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
+    let ok = false;
+    try {
+        ok = downloadAsFile(`MiniPrompt-backup-${stamp}.json`, exportBackup());
+    } catch (e) {
+        console.error(`${LOG_PREFIX_DEV} 전체 백업 실패:`, e);
+    }
+    if (!ok) toast('전체 백업 파일을 만들 수 없습니다.', 'error');
+    return ok;
+}
+
+async function showRestoreDialog(data) {
+    const ctx = getContext();
+    const current = backupStats(getSettings());
+    const backup = backupStats(data.settings);
+    const html = `<div class="mcp-dialog-content mcp-backup-review">
+        <h3>전체 백업 복원</h3>
+        <table><thead><tr><th>항목</th><th>현재</th><th>백업</th></tr></thead>
+            <tbody>${Object.keys(backup).map(k => `<tr><td>${k}</td><td>${current[k]}</td><td>${backup[k]}</td></tr>`).join('')}</tbody>
+        </table>
+        <p><b>현재 Mini Prompt 데이터와 설정을 모두 교체합니다.</b> 백업에 없는 항목은 사라집니다. 직접 만든 백업만 복원하세요.</p>
+        <p>캐릭터 파일·프리셋·채팅 이름이 기존과 같아야 연결이 적용됩니다.</p>
+        <div class="mcp-dialog-buttons">
+            <button type="button" class="menu_button mcp-dialog-btn" data-result="2">현재 데이터 백업 후 복원</button>
+            <button type="button" class="menu_button mcp-dialog-btn" data-result="3">바로 교체하여 복원</button>
+        </div>
+    </div>`;
+    const popup = new ctx.Popup(html, ctx.POPUP_TYPE.TEXT, '', { okButton: '취소', allowVerticalScrolling: true });
+    const choice = await popup.show();
+    if (choice !== 2 && choice !== 3) return;
+    if (choice === 2) {
+        if (!saveBackup()) return;
+        // 브라우저는 다운로드가 막혔는지 알려 주지 않는다. 파일을 확인한 뒤에만 현재 데이터를 교체한다.
+        const saved = await confirmDialog('현재 데이터의 백업 파일이 다운로드 폴더에 저장되었나요?<br>'
+            + '확인했다면 예(Yes)를 눌러 현재 데이터를 교체하세요. 파일이 없거나 확실하지 않으면 아니오(No)를 누르세요.', '전체 백업 복원');
+        if (!saved) {
+            toast('복원을 취소했습니다. 현재 데이터는 그대로입니다.', 'info');
+            return;
+        }
+    }
+    restoreBackup(data);
+    uiState.currentSetId = null;
+    uiState.applyTagFilter = uiState.manageTagFilter = TAG_FILTER_ALL;
+    uiState.applyNameQuery = uiState.searchQuery = '';
+    for (const el of document.querySelectorAll('#mcp-apply-name-search, #mcp-global-search')) el.value = '';
+    syncDrawer();
+    refreshPopup();
+    toast(`전체 복원 완료 · 세트 ${backup['세트']}개, 슬롯 ${backup['슬롯']}개`, 'success');
+}
+
+async function handleImportFile(file, backupOnly = false) {
     try {
         const text = await file.text();
         const result = parseImportJson(text);
         if (!result.valid) {
             toast(`불러오기 실패: ${result.error}`, 'error');
+            return;
+        }
+
+        if (result.kind === 'backup') {
+            await showRestoreDialog(result.data);
+            return;
+        }
+        if (backupOnly) {
+            toast('세트 파일입니다. 세트 관리 탭의 파일 불러오기를 이용하세요.', 'warning');
             return;
         }
 
@@ -1325,12 +1290,13 @@ async function handleImportFile(file) {
         }
 
         // 자동 적용 옵션
-        const autoApply = await showAutoApplyDialog();
+        const autoApply = await showAutoApplyDialog(conflictMode === 'overwrite');
         if (autoApply === false) return;  // 취소
 
         const importResult = importSet(result.data, conflictMode, autoApply || null);
         if (importResult.success) {
             uiState.currentSetId = importResult.set.id;
+            uiState.manageTagFilter = TAG_FILTER_ALL;
             refreshPopup();
             toast(`불러오기 완료: ${importResult.set.name}`, 'success');
         } else {
@@ -1342,184 +1308,56 @@ async function handleImportFile(file) {
     }
 }
 
-async function showConflictDialog(conflict) {
-    const html = `
-<div class="mcp-dialog-content">
-    <p>이미 같은 이름의 세트가 있습니다:</p>
-    <p><b>${escapeHtml(conflict.importSetName)}</b></p>
-    <p>어떻게 처리할까요?</p>
-    <div class="mcp-dialog-buttons">
-        <button type="button" class="menu_button mcp-dialog-btn" data-mcp-choice="rename">이름 변경 후 추가 (권장)</button>
-        <button type="button" class="menu_button mcp-dialog-btn" data-mcp-choice="overwrite">기존 세트 덮어쓰기</button>
-        <button type="button" class="menu_button mcp-dialog-btn" data-mcp-choice="append">같은 이름으로 추가</button>
-    </div>
-</div>`;
-
-    return new Promise((resolve) => {
-        try {
-            const ctx = getContext();
-            if (ctx?.Popup) {
-                const popup = new ctx.Popup(html, ctx.POPUP_TYPE.TEXT, '', {
-                    okButton: '취소',
-                    wide: false,
-                });
-                popup.show();
-
-                setTimeout(() => {
-                    document.querySelectorAll('[data-mcp-choice]').forEach(btn => {
-                        btn.addEventListener('click', () => {
-                            const choice = btn.getAttribute('data-mcp-choice');
-                            try { popup.complete(0); } catch (e) { /* ignore */ }
-                            resolve(choice);
-                        });
-                    });
-                }, 100);
-
-                popup.completePromise?.then(() => resolve(null)).catch(() => resolve(null));
-                return;
-            }
-        } catch (e) {
-            console.warn(`${LOG_PREFIX_DEV} 충돌 다이얼로그 폴백:`, e);
-        }
-
-        const choice = window.prompt(
-            `이미 같은 이름의 세트가 있습니다: ${conflict.importSetName}\n` +
-            `1=이름 변경, 2=덮어쓰기, 3=같은 이름 추가, 그 외=취소`,
-            '1'
-        );
-        if (choice === '1') resolve('rename');
-        else if (choice === '2') resolve('overwrite');
-        else if (choice === '3') resolve('append');
-        else resolve(null);
-    });
+/** Popup의 반환값을 기다려 닫기·Esc·취소 시 가져오기를 확실히 중단한다. */
+async function chooseImportOption(question, options) {
+    const ctx = getContext();
+    const html = `<div class="mcp-dialog-content">
+        <p>${escapeHtml(question)}</p>
+        <div class="mcp-dialog-buttons">
+            ${options.map(({ label }, i) => `<button type="button" class="menu_button mcp-dialog-btn"
+                data-result="${i + 2}">${escapeHtml(label)}</button>`).join('')}
+        </div>
+    </div>`;
+    const popup = new ctx.Popup(html, ctx.POPUP_TYPE.TEXT, '', { okButton: '취소' });
+    const result = await popup.show();
+    return options[result - 2]?.value ?? null;
 }
 
-/**
- * Import 후 자동 적용 다이얼로그
- * @returns {Promise<{scope, targetKey} | null | false>}
- *   객체: 자동 적용 / null: 풀에만 추가 / false: 취소
- */
-async function showAutoApplyDialog() {
-    const charKey = getCurrentCharacterKey();
-    const chatKey = getCurrentChatKey();
-
-    if (!charKey && !chatKey) {
-        // 적용할 컨텍스트 없음 → 그냥 풀에만
-        return null;
-    }
-
-    const html = `
-<div class="mcp-dialog-content">
-    <p>불러온 세트를 어디에 적용할까요?</p>
-    <div class="mcp-dialog-buttons">
-        ${chatKey ? `<button type="button" class="menu_button mcp-dialog-btn" data-mcp-target="chat"><i class="fa-solid fa-message"></i> 현재 채팅방에 적용</button>` : ''}
-        ${charKey ? `<button type="button" class="menu_button mcp-dialog-btn" data-mcp-target="character"><i class="fa-solid fa-user"></i> 현재 캐릭터에 적용</button>` : ''}
-        <button type="button" class="menu_button mcp-dialog-btn" data-mcp-target="none">세트 풀에만 추가 (적용 안 함)</button>
-    </div>
-</div>`;
-
-    return new Promise((resolve) => {
-        try {
-            const ctx = getContext();
-            if (ctx?.Popup) {
-                const popup = new ctx.Popup(html, ctx.POPUP_TYPE.TEXT, '', {
-                    okButton: '취소',
-                    wide: false,
-                });
-                popup.show();
-
-                setTimeout(() => {
-                    document.querySelectorAll('[data-mcp-target]').forEach(btn => {
-                        btn.addEventListener('click', () => {
-                            const target = btn.getAttribute('data-mcp-target');
-                            try { popup.complete(0); } catch (e) { /* ignore */ }
-                            if (target === 'character') resolve({ scope: 'character', targetKey: charKey });
-                            else if (target === 'chat') resolve({ scope: 'chat', targetKey: chatKey });
-                            else resolve(null);
-                        });
-                    });
-                }, 100);
-
-                popup.completePromise?.then(() => resolve(false)).catch(() => resolve(false));
-                return;
-            }
-        } catch (e) {
-            console.warn(`${LOG_PREFIX_DEV} 자동 적용 다이얼로그 폴백:`, e);
-        }
-
-        // 폴백
-        const choice = window.prompt(
-            '불러온 세트를 어디에 적용할까요?\n' +
-            (chatKey ? '1=현재 채팅방에 적용\n' : '') +
-            (charKey ? '2=현재 캐릭터에 적용\n' : '') +
-            '3=세트 풀에만 추가',
-            '1'
-        );
-        if (choice === '1' && chatKey) resolve({ scope: 'chat', targetKey: chatKey });
-        else if (choice === '2' && charKey) resolve({ scope: 'character', targetKey: charKey });
-        else if (choice === '3') resolve(null);
-        else resolve(false);
-    });
+function showConflictDialog(conflict) {
+    const question = conflict.count > 1
+        ? `“${conflict.importSetName}” 이름의 세트가 ${conflict.count}개라 덮어쓸 대상을 구별할 수 없습니다. 어떻게 추가할까요?`
+        : `“${conflict.importSetName}” 이름의 세트가 이미 있습니다. 어떻게 처리할까요?`;
+    return chooseImportOption(question, [
+        { label: '이름 변경 후 추가', value: 'rename' },
+        ...(conflict.count === 1 ? [{ label: '기존 세트 덮어쓰기 · 적용 범위 유지', value: 'overwrite' }] : []),
+        { label: '같은 이름으로 추가', value: 'append' },
+    ]);
 }
 
-// ===== 프리뷰 =====
+async function showAutoApplyDialog(overwrite) {
+    const targets = getScopeTargets().filter(target => target.key);
+    const choice = await chooseImportOption('불러온 세트를 어디에 적용할까요?', [
+        { label: overwrite ? '기존 적용 범위만 유지' : '세트 목록에만 추가', value: 'none' },
+        ...targets.map(t => ({ value: t.id, label: t.label + ' · ' + (t.name || t.key) })),
+    ]);
+    if (!choice) return false;
+    if (choice === 'none') return null;
+    const target = targets.find(t => t.id === choice);
+    return { scope: target.id, targetKey: target.key };
+}
 
 async function showPreviewDialog() {
-    const messages = getPreviewMessages();
-    if (messages.length === 0) {
-        await textDialog('현재 활성화된 슬롯이 없습니다.');
+    const ctx = getContext();
+    const messages = getPreviewMessages(ctx);
+    if (!messages.length) {
+        await textDialog(getActivePlan(ctx).paused || '현재 주입할 슬롯이 없습니다.', '주입 미리보기');
         return;
     }
-
-    let totalTokens = 0;
-    const messagesWithTokens = messages.map(m => {
-        const tokens = estimateTokens(m.content || '');
-        totalTokens += tokens;
-        return { ...m, _tokens: tokens };
-    });
-
-    // 위치 그룹별 시각 구분을 위해 직전 슬롯과 비교
-    const positionLabel = (pos) => {
-        if (pos === 'before_main') return '메인 이전';
-        if (pos === 'after_main') return '메인 이후';
-        return '채팅 내';
-    };
-
-    let prevGroup = null;
-    const renderedItems = messagesWithTokens.map((m, i) => {
-        // 그룹 키: 같은 position + 같은 depth(in_chat의 경우)
-        const groupKey = m._position === 'in_chat' ? `in_chat_${m._depth}` : m._position;
-        const showHeader = groupKey !== prevGroup;
-        prevGroup = groupKey;
-
-        const groupHeader = showHeader ? `
-            <div class="mcp-preview-group-header">
-                ${escapeHtml(positionLabel(m._position))}${m._position === 'in_chat' ? ` (depth: ${m._depth})` : ''}
-            </div>` : '';
-
-        return `
-            ${groupHeader}
-            <div class="mcp-preview-msg">
-                <div class="mcp-preview-msg-header">
-                    <span><b>#${i+1}</b> [${escapeHtml(m.role)}] ${escapeHtml(m._label || '')}</span>
-                    <span>${escapeHtml(m._scope === 'character' ? '캐릭터' : '채팅')} / ${escapeHtml(m._setName || '')} · ~${m._tokens} 토큰</span>
-                </div>
-                <div class="mcp-preview-msg-content">${escapeHtml(m.content || '')}</div>
-            </div>
-        `;
-    }).join('');
-
-    const html = `
-<div class="mcp-preview-content">
-    <div class="mcp-preview-summary">
-        <div>주입될 메시지: <b>${messages.length}</b>개 (캐릭터+채팅방 합산, 중복 세트 제외)</div>
-        <div>총 토큰 수 (추정): <b>${totalTokens}</b></div>
-        <div class="mcp-preview-summary-note">실제 주입 순서대로 표시됩니다 (위 → 아래로 갈수록 AI에 강한 영향)</div>
-    </div>
-    ${renderedItems}
-</div>`;
-
-    await textDialog(html, '주입 프리뷰');
+    const { tokenBudget, showTokenCount } = getSettings(ctx).ui;
+    const tokens = showTokenCount || tokenBudget
+        ? await Promise.all(messages.map(m => estimateTokens(m.content, ctx)))
+        : null;
+    if (uiState.popupInstance) await textDialog(previewHtml(messages, tokens, tokenBudget, showTokenCount), '주입 미리보기');
 }
 
 // ===== 고아 binding 정리 =====
@@ -1528,7 +1366,7 @@ async function showOrphanDialog() {
     const result = findOrphanedBindings();
     const totalOrphan = result.orphanedCharacters.length + result.orphanedChats.length;
     if (totalOrphan === 0) {
-        await textDialog('고아 적용 매핑이 없습니다. 모든 매핑이 유효한 캐릭터/채팅방을 가리킵니다.');
+        await textDialog('삭제된 캐릭터·그룹에 연결된 매핑이 없습니다. 개별 채팅 파일의 삭제 여부는 확인하지 않습니다.');
         return;
     }
 
@@ -1567,7 +1405,12 @@ async function showPurgeAllDialog() {
     const charBindCount = Object.keys(settings.bindings.characters || {}).length;
     const chatBindCount = Object.keys(settings.bindings.chats || {}).length;
 
-    if (setCount === 0 && charBindCount === 0 && chatBindCount === 0) {
+    const presetCount = Object.keys(settings.bindings.presets).length;
+    const globalCount = settings.bindings.global.length;
+    const tagCount = settings.tags.length;
+    const rooms = Object.keys(settings.chatRules).length;
+
+    if (!(setCount || charBindCount || chatBindCount || globalCount || presetCount || tagCount || rooms || settings.characters || settings.chats)) {
         await textDialog('삭제할 데이터가 없습니다.');
         return;
     }
@@ -1578,12 +1421,16 @@ async function showPurgeAllDialog() {
         ⚠️ 모든 Mini Prompt 데이터를 삭제합니다
     </p>
     <ul style="margin: 8px 0; line-height: 1.6;">
-        <li>세트: <b>${setCount}개</b> (모든 슬롯 포함)</li>
-        <li>캐릭터 적용 매핑: <b>${charBindCount}개</b></li>
-        <li>채팅방 적용 매핑: <b>${chatBindCount}개</b></li>
+        <li>세트 <b>${setCount}개</b> (모든 슬롯 포함)</li>
+        <li>태그 <b>${tagCount}개</b></li>
+        <li>전역 적용 세트 <b>${globalCount}개</b></li>
+        <li>프리셋 적용 매핑 <b>${presetCount}개</b></li>
+        <li>캐릭터·그룹 적용 매핑 <b>${charBindCount}개</b></li>
+        <li>채팅방 적용 매핑 <b>${chatBindCount}개</b></li>
+        <li>채팅별 예외 및 1회 예약 <b>${rooms}개 방</b></li>
     </ul>
     <p>이 작업은 <b>되돌릴 수 없습니다.</b></p>
-    <p style="margin-top: 10px;">삭제 전에 필요한 세트는 반드시 <b>Export로 백업</b>해주세요.</p>
+    <p style="margin-top: 10px;">삭제 전에 필요한 세트는 반드시 <b>전체 백업으로 저장</b>해주세요.</p>
     <p style="margin-top: 10px;">계속 진행하시겠습니까?</p>
 </div>`;
 
@@ -1593,7 +1440,7 @@ async function showPurgeAllDialog() {
     const keyword = await inputDialog(
         '확인을 위해 정확히 "DELETE" 라고 입력해주세요 (대소문자 구분):',
         '',
-        '전체 데이터 삭제 - 2단계 확인'
+        '전체 데이터 삭제 - 2단계 확인',
     );
 
     if (keyword === null) return;
@@ -1605,10 +1452,9 @@ async function showPurgeAllDialog() {
     try {
         const removed = purgeAllData();
         uiState.currentSetId = null;
-        toast(`삭제 완료: 세트 ${removed.removedSets}개, 매핑 ${removed.removedCharBindings + removed.removedChatBindings}개`, 'success');
-        if (uiState.popupInstance) {
-            refreshPopup();
-        }
+        clearHistory();
+        toast(`세트 ${removed.removedSets}개와 모든 태그·적용 정보를 삭제했습니다.`, 'success');
+        onContextChanged();
     } catch (e) {
         console.error(`${LOG_PREFIX_DEV} 전체 삭제 실패:`, e);
         toast(`삭제 실패: ${e.message}`, 'error');
@@ -1618,70 +1464,102 @@ async function showPurgeAllDialog() {
 // ===== 팝업 열기 =====
 
 export async function openSlotEditorPopup() {
+    if (uiState.popupInstance) return;
     try {
         const ctx = getContext();
-        if (!ctx?.Popup) {
-            toast('SillyTavern Popup API를 찾을 수 없습니다', 'error');
-            return;
-        }
-
-        // 기본 탭: 적용
         uiState.currentMainTab = 'apply';
-        // currentSetId는 유지 (재오픈 시 같은 세트 선택)
-
         const popup = new ctx.Popup(POPUP_HTML, ctx.POPUP_TYPE.TEXT, '', {
             okButton: '닫기',
-            wide: true,
+            wider: true,
             large: true,
             allowVerticalScrolling: true,
         });
         uiState.popupInstance = popup;
-
-        const popupPromise = popup.show();
-
-        setTimeout(() => {
-            try {
-                bindPopupControls();
-
-                // 탭 활성 클래스 동기화
-                document.querySelectorAll('.mcp-main-tab-btn').forEach(b => {
-                    const isActive = b.getAttribute('data-main-tab') === uiState.currentMainTab;
-                    b.classList.toggle('mcp-main-tab-active', isActive);
-                });
-                const applyPane = document.getElementById('mcp-tab-apply');
-                const managePane = document.getElementById('mcp-tab-manage');
-                if (applyPane) applyPane.style.display = (uiState.currentMainTab === 'apply') ? '' : 'none';
-                if (managePane) managePane.style.display = (uiState.currentMainTab === 'manage') ? '' : 'none';
-
-                refreshPopup();
-            } catch (e) {
-                console.error(`${LOG_PREFIX_DEV} 팝업 컨트롤 바인딩 실패:`, e);
-            }
-        }, 50);
-
-        await popupPromise;
-
+        // show()는 동기적으로 DOM을 붙이고 닫힐 때 이행되는 Promise를 반환한다.
+        const closed = popup.show();
+        bindPopupControls();
+        refreshPopup();
+        await closed;
+    } catch (error) {
+        console.error(LOG_PREFIX_DEV, '팝업 오픈 실패', error);
+        toast('팝업을 열 수 없습니다 (콘솔 확인)', 'error');
+    } finally {
+        clearTimeout(_searchDebounceTimer);
+        clearTimeout(_applySearchDebounceTimer);
+        clearTimeout(tokenTimer);
+        tokenRevision++;
         destroySortable();
         uiState.popupInstance = null;
-    } catch (e) {
-        const msg = e instanceof Error ? `${e.message}\n${e.stack}` : String(e);
-        console.error(`${LOG_PREFIX_DEV} 팝업 오픈 실패:`, msg, e);
-        toast('팝업을 열 수 없습니다 (콘솔 확인)', 'error');
     }
 }
 
 // ===== 드로어 컨트롤 =====
 
+function syncDrawer() {
+    const { enabled, ui } = getSettings();
+    document.documentElement.style.setProperty('--mcp-font-scale', ui.fontScale / 100);
+    if (!document.getElementById('mcp-master-enabled')) return;
+    document.getElementById('mcp-master-enabled').checked = enabled;
+    document.getElementById('mcp-show-tokens').checked = ui.showTokenCount;
+    document.getElementById('mcp-confirm-delete').checked = ui.confirmBeforeDelete;
+    document.getElementById('mcp-show-slot-notes').checked = ui.showSlotNotes;
+    document.getElementById('mcp-font-scale').value = ui.fontScale;
+    document.getElementById('mcp-font-value').textContent = ui.fontScale + '%';
+    document.getElementById('mcp-token-budget').value = ui.tokenBudget;
+    document.getElementById('mcp-inject-impersonate').checked = ui.injectImpersonate === true;
+    document.getElementById('mcp-inject-background').checked = ui.injectBackground === true;
+}
+
+/** 펼쳐 둔 동안에만 그린다. */
+function renderHistory() {
+    if (!document.getElementById('mcp-history')?.open) return;
+    document.getElementById('mcp-history-list').innerHTML = historyHtml(getHistory());
+}
+
 function bindDrawerControls() {
-    const settings = getSettings();
+    const scale = document.getElementById('mcp-font-scale');
+    const setScale = value => {
+        getSettings().ui.fontScale = clampSetting(value, FONT_RANGE.min, FONT_RANGE.max, 100);
+        syncDrawer();
+        save();
+    };
+    scale.addEventListener('input', () => setScale(scale.value));
+    document.getElementById('mcp-font-reset').addEventListener('click', () => setScale(100));
+    const budget = document.getElementById('mcp-token-budget');
+    budget.addEventListener('change', () => {
+        const ui = getSettings().ui;
+        ui.tokenBudget = clampSetting(budget.value, 0, MAX_BUDGET, 0);
+        budget.value = ui.tokenBudget;
+        save();
+        scheduleBudget(getActivePlan(), 0);
+    });
+    document.getElementById('mcp-backup-save').addEventListener('click', saveBackup);
+    const backupFile = document.getElementById('mcp-backup-file');
+    document.getElementById('mcp-backup-open').addEventListener('click', () => {
+        backupFile.value = '';
+        backupFile.click();
+    });
+    backupFile.addEventListener('change', () => {
+        if (backupFile.files?.[0]) handleImportFile(backupFile.files[0], true);
+    });
+
+    for (const [id, key] of [['mcp-inject-impersonate', 'injectImpersonate'], ['mcp-inject-background', 'injectBackground']]) {
+        const input = document.getElementById(id);
+        input.addEventListener('change', () => {
+            getSettings().ui[key] = input.checked;
+            save();
+        });
+    }
+    document.getElementById('mcp-history').addEventListener('toggle', renderHistory);
+    onHistoryChange(renderHistory);
 
     const master = document.getElementById('mcp-master-enabled');
     if (master) {
-        master.checked = !!settings.enabled;
         master.addEventListener('change', () => {
             const s = getSettings();
             s.enabled = master.checked;
             save();
+            onContextChanged();
             toast(master.checked ? '확장 활성화' : '확장 비활성화', 'info');
         });
     }
@@ -1693,7 +1571,6 @@ function bindDrawerControls() {
 
     const showTokens = document.getElementById('mcp-show-tokens');
     if (showTokens) {
-        showTokens.checked = settings.ui?.showTokenCount !== false;
         showTokens.addEventListener('change', () => {
             const s = getSettings();
             s.ui.showTokenCount = showTokens.checked;
@@ -1707,7 +1584,6 @@ function bindDrawerControls() {
 
     const confirmDelete = document.getElementById('mcp-confirm-delete');
     if (confirmDelete) {
-        confirmDelete.checked = settings.ui?.confirmBeforeDelete !== false;
         confirmDelete.addEventListener('change', () => {
             const s = getSettings();
             s.ui.confirmBeforeDelete = confirmDelete.checked;
@@ -1717,7 +1593,6 @@ function bindDrawerControls() {
 
     const showSlotNotes = document.getElementById('mcp-show-slot-notes');
     if (showSlotNotes) {
-        showSlotNotes.checked = settings.ui?.showSlotNotes !== false;
         showSlotNotes.addEventListener('change', () => {
             const s = getSettings();
             s.ui.showSlotNotes = showSlotNotes.checked;
@@ -1763,47 +1638,34 @@ function addWandMenuButton(retryCount = 0) {
     menuItem.innerHTML = `
         <div class="fa-solid fa-sliders extensionsMenuExtensionButton"></div>
         <span>Mini Prompt</span>
+        <span class="mcp-wand-light" aria-hidden="true"></span>
     `;
     menuItem.addEventListener('click', async () => {
         try { $('#extensionsMenu').hide(); } catch (e) { /* ignore */ }
         await openSlotEditorPopup();
     });
     extensionsMenu.appendChild(menuItem);
-    console.log(`${LOG_PREFIX_DEV} 마법봉 메뉴 등록 완료`);
+    updateWand(getActivePlan());
 }
 
 // ===== 메인 갱신 (외부 호출용) =====
 
 export function onContextChanged() {
-    if (uiState.popupInstance && document.getElementById('mcp-summary-content')) {
-        try {
-            refreshPopup();
-        } catch (e) {
-            console.error(`${LOG_PREFIX_DEV} 컨텍스트 변경 시 갱신 실패:`, e);
-        }
-    }
+    const plan = getActivePlan();
+    document.querySelector('.mcp-room-panel')?.dispatchEvent(new CustomEvent('mcp-room-refresh', { detail: plan }));
+    renderSummary(plan);
+    if (!uiState.popupInstance) return;
+    if (uiState.currentMainTab === 'apply') renderApplyTable(plan);
+    else refreshSetMeta();
 }
 
-// ===== 초기화 =====
-
-export async function initUI() {
-    try {
-        const container = document.getElementById('extensions_settings');
-        if (!container) {
-            console.warn(`${LOG_PREFIX_DEV} #extensions_settings 컨테이너를 찾을 수 없음`);
-            return;
-        }
-
-        if (!document.getElementById('mcp-master-enabled')) {
-            container.insertAdjacentHTML('beforeend', DRAWER_HTML);
-            bindDrawerControls();
-        }
-
-        addWandMenuButton();
-
-        console.log(`${LOG_PREFIX_DEV} UI 초기화 완료`);
-    } catch (e) {
-        const msg = e instanceof Error ? `${e.message}\n${e.stack}` : String(e);
-        console.error(`${LOG_PREFIX_DEV} UI 초기화 오류:`, msg, e);
+export function initUI() {
+    const container = document.getElementById('extensions_settings');
+    if (container && !document.getElementById('mcp-master-enabled')) {
+        container.insertAdjacentHTML('beforeend', DRAWER_HTML);
+        bindDrawerControls();
     }
+    syncDrawer();
+    addWandMenuButton();
+    updateWand(getActivePlan());
 }
