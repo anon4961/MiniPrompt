@@ -1,4 +1,4 @@
-/* Mini Prompt (MiniCustomPrompt) - 스타일 v2 */
+/* Mini Prompt (MiniCustomPrompt) - 스타일 */
 
 /* ===== 공통 ===== */
 .mcp-container {
@@ -32,7 +32,8 @@
 
 .mcp-hint {
     display: block;
-    color: var(--SmartThemeQuoteColor, #888);
+    color: inherit;
+    opacity: .78;
     font-size: 0.85em;
     margin-top: 4px;
     line-height: 1.4;
@@ -112,102 +113,166 @@
     max-width: 100%;
 }
 
-.mcp-popup-title {
-    margin: 0 0 12px 0;
-    font-size: 1.1em;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-}
-
-/* ===== 활성 세트 요약 ===== */
-.mcp-summary-box {
-    background: var(--SmartThemeBlurTintColor, rgba(0,0,0,0.1));
-    border: 1px solid var(--SmartThemeBorderColor, #555);
-    border-radius: 6px;
-    padding: 8px 10px;
-    margin-bottom: 12px;
-}
-
+.mcp-popup-heading,
 .mcp-summary-header {
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 6px;
-    margin-bottom: 6px;
-    font-size: 0.95em;
 }
 
-.mcp-summary-content {
-    font-size: 0.88em;
+.mcp-popup-heading {
+    margin-bottom: 10px;
+}
+
+.mcp-popup-root .mcp-popup-title {
+    margin: 0;
+    font-size: 1.15em;
+}
+
+/* 적용 현황, 표, 미리보기에 공통 색상 사용 */
+:is(.mcp-popup-root, .mcp-preview-content) [data-scope="global"] { --mcp-accent: #47bc9d; }
+:is(.mcp-popup-root, .mcp-preview-content) [data-scope="preset"] { --mcp-accent: #a48df0; }
+:is(.mcp-popup-root, .mcp-preview-content) [data-scope="character"] { --mcp-accent: #5da6ec; }
+:is(.mcp-popup-root, .mcp-preview-content) [data-scope="chat"] { --mcp-accent: #dfa453; }
+
+.mcp-scope {
+    display: inline-flex;
+    align-items: center;
+    gap: .4em;
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.mcp-scope i {
+    color: var(--mcp-accent);
+    text-align: center;
+    width: 1.1em;
+}
+
+.mcp-summary-box,
+.mcp-apply-table-wrap {
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 10px;
+    margin-bottom: 12px;
+    overflow: hidden;
+}
+
+.mcp-summary-box {
+    padding: 0 14px;
+    font-size: .92em;
+}
+
+.mcp-summary-header {
+    padding: 10px 0;
+}
+
+#mcp-summary-count,
+.mcp-muted,
+.mcp-target-name,
+.mcp-summary-note {
+    font-size: .9em;
+    opacity: .78;
 }
 
 .mcp-summary-row {
+    display: grid;
+    grid-template-columns: minmax(8em, 28%) minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+    border-top: 1px solid var(--SmartThemeBorderColor, #555);
+    padding: 8px 0;
+}
+
+.mcp-summary-target {
     display: flex;
-    align-items: flex-start;
     gap: 6px;
-    margin: 4px 0;
+    align-items: center;
     flex-wrap: wrap;
-}
-
-.mcp-summary-label {
-    flex: 0 0 auto;
-    color: var(--SmartThemeQuoteColor, #888);
-    white-space: nowrap;
-}
-
-.mcp-summary-tags {
-    flex: 1;
     min-width: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
 }
 
-.mcp-summary-tag {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 12px;
-    font-size: 0.85em;
-    border: 1px solid var(--SmartThemeBorderColor, #555);
-    white-space: nowrap;
-    max-width: 100%;
+.mcp-target-name {
     overflow: hidden;
+    white-space: nowrap;
     text-overflow: ellipsis;
 }
 
-.mcp-summary-tag-on {
-    background: rgba(74, 144, 226, 0.15);
-    border-color: rgba(74, 144, 226, 0.4);
+.mcp-summary-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 8em;
+    overflow-y: auto;
 }
 
-.mcp-summary-tag-dup {
-    background: rgba(217, 119, 6, 0.15);
-    border-color: rgba(217, 119, 6, 0.4);
+.mcp-summary-chip,
+.mcp-apply-table button {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    border: 0;
+    border-radius: 6px;
+    padding: 5px 8px;
+    cursor: pointer;
+    background: transparent;
 }
 
-.mcp-summary-tag small {
-    opacity: 0.7;
-    font-size: 0.85em;
+.mcp-summary-chip {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+    background: color-mix(in srgb, var(--mcp-accent) 14%, transparent);
 }
 
-.mcp-summary-empty,
-.mcp-summary-empty-text {
-    color: var(--SmartThemeQuoteColor, #888);
-    font-style: italic;
-    font-size: 0.9em;
+.mcp-paused .mcp-summary-chip {
+    opacity: .65;
+    background: rgba(128,128,128,.1);
 }
 
-.mcp-summary-total {
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px dashed var(--SmartThemeBorderColor, #555);
-    font-size: 0.88em;
+.mcp-summary-chip span {
+    font-size: .92em;
+    opacity: .85;
 }
 
-.mcp-summary-dup-note {
-    margin-top: 4px;
-    font-size: 0.82em;
-    color: #d97706;
+.mcp-summary-chip:hover,
+.mcp-apply-table button:hover {
+    text-decoration: underline;
+}
+
+.mcp-summary-chip i,
+.mcp-apply-table small,
+.mcp-apply-table button i {
+    font-size: .8em;
+    opacity: .72;
+}
+
+.mcp-summary-note {
+    display: block;
+    padding: 4px 0 10px;
+}
+
+/* 마법봉 메뉴 */
+#mcp-wand-menu-item .mcp-wand-light {
+    display: inline-block;
+    flex: none;
+    width: .64em;
+    height: .64em;
+    border-radius: 50%;
+    margin-inline-start: auto;
+    background-color: #90969f;
+    border: 1px solid rgba(255,255,255,.25);
+}
+
+#mcp-wand-menu-item.mcp-wand-active .mcp-wand-light {
+    background-color: #47df8a;
+    box-shadow: 0 0 6px #47df8a90;
 }
 
 /* ===== 메인 탭 ===== */
@@ -239,18 +304,102 @@
     font-weight: bold;
 }
 
-.mcp-current-target {
-    padding: 6px 8px;
-    background: var(--SmartThemeBlurTintColor, rgba(0,0,0,0.1));
-    border-radius: 4px;
-    font-size: 0.85em;
-    color: var(--SmartThemeBodyColor, #ccc);
-    word-break: break-all;
-    margin-bottom: 10px;
-    line-height: 1.5;
+.mcp-apply-table-wrap {
+    max-height: 43vh;
+    overflow-y: auto;
+    margin-bottom: 5px;
 }
 
-/* ===== 적용 탭: binding 체크박스 목록 ===== */
+.mcp-apply-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-size: .93em;
+}
+
+.mcp-apply-table th,
+.mcp-apply-table td {
+    padding: 0;
+    text-align: center;
+}
+
+.mcp-apply-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 10px 0;
+    background: var(--SmartThemeBlurTintColor, #25272d);
+    backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #555);
+}
+
+.mcp-apply-table th[data-scope] {
+    width: 16%;
+}
+
+.mcp-apply-table thead th:first-child {
+    padding-left: 10px;
+    text-align: left;
+}
+
+.mcp-apply-table tbody tr + tr > * {
+    border-top: 1px solid var(--SmartThemeBorderColor, #555);
+}
+
+.mcp-apply-table tbody th {
+    font-weight: 400;
+}
+
+.mcp-apply-table button {
+    width: 100%;
+}
+
+.mcp-apply-table button span {
+    overflow-wrap: anywhere;
+}
+
+.mcp-apply-table button small {
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+.mcp-apply-table tr:has(:checked) th {
+    font-weight: 600;
+}
+
+.mcp-apply-table tbody tr:hover {
+    background: rgba(128,128,128,.08);
+}
+
+.mcp-apply-table td label {
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    margin: 0;
+    min-height: 42px;
+}
+
+.mcp-apply-table label:has(:checked) {
+    background: color-mix(in srgb, var(--mcp-accent) 14%, transparent);
+}
+
+.mcp-apply-table input.mcp-bind-checkbox {
+    margin: 0;
+    cursor: pointer;
+    accent-color: var(--mcp-accent);
+}
+
+.mcp-apply-table label:has(:disabled) {
+    cursor: not-allowed;
+    opacity: .35;
+}
+
+.mcp-apply-table td.mcp-empty-msg {
+    padding: 24px 6px;
+}
+
+/* 태그 다이얼로그 */
 .mcp-bind-list {
     display: flex;
     flex-direction: column;
@@ -287,12 +436,6 @@
     background: rgba(74, 144, 226, 0.18);
 }
 
-.mcp-bind-checkbox {
-    flex-shrink: 0;
-    margin: 0;
-    cursor: pointer;
-}
-
 .mcp-bind-name {
     flex: 1;
     min-width: 0;
@@ -308,17 +451,6 @@
     white-space: nowrap;
 }
 
-.mcp-bind-dup-badge {
-    flex-shrink: 0;
-    font-size: 0.75em;
-    padding: 2px 6px;
-    border-radius: 8px;
-    background: rgba(217, 119, 6, 0.2);
-    color: #d97706;
-    border: 1px solid rgba(217, 119, 6, 0.4);
-    white-space: nowrap;
-}
-
 /* ===== 세트 컨트롤 (관리 탭) ===== */
 .mcp-set-controls {
     display: flex;
@@ -327,7 +459,8 @@
     margin-bottom: 6px;
 }
 
-.flex1 {
+.mcp-popup-root .flex1,
+.mcp-dialog-content .flex1 {
     flex: 1;
     min-width: 0;
 }
@@ -393,8 +526,12 @@
     cursor: grabbing;
 }
 
+/* 보이는 크기는 그대로 두고 헤더 높이만큼 눌리게 한다. 옆 칸과의 간격 6px은 절반씩만 쓴다. */
 .mcp-slot-toggle {
-    margin: 0 !important;
+    align-self: stretch;
+    align-items: center;
+    margin: -6px -3px !important;
+    padding: 0 3px;
     flex-shrink: 0;
 }
 
@@ -436,25 +573,51 @@
     white-space: nowrap;
 }
 
-.mcp-slot-depth {
-    width: 60px !important;
-    flex-shrink: 0;
+.mcp-injection-fields {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    font-size: .9em;
 }
 
-.mcp-slot-depth:disabled {
-    opacity: 0.4;
+.mcp-injection-fields label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.mcp-injection-fields :is(.mcp-slot-depth, .mcp-slot-order) {
+    width: 5.5em;
+}
+
+.mcp-injection-fields input:disabled {
+    opacity: .4;
     cursor: not-allowed;
 }
 
-.mcp-slot-as-label {
-    font-size: 0.9em;
-    color: var(--SmartThemeQuoteColor, #888);
+.mcp-injection-fields .mcp-slot-role {
+    width: auto;
 }
 
-.mcp-slot-role {
-    flex-shrink: 0;
-    width: auto !important;
-    min-width: 100px;
+.mcp-order-hint,
+.mcp-role-hint {
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.mcp-order-hint {
+    opacity: .78;
+}
+
+.mcp-role-hint {
+    padding: 6px 8px;
+    border-inline-start: 3px solid #dc2626;
+    background: rgba(220, 38, 38, .1);
+    opacity: 1;
+    color: #dc2626;
+    /* 밝은 테마에서는 진한 빨강, 어두운 테마에서는 밝은 빨강이 된다. */
+    color: color-mix(in srgb, #ff2020 65%, var(--SmartThemeBodyColor, #dc2626));
 }
 
 .mcp-slot-content {
@@ -533,11 +696,15 @@
     font-size: 0.95em;
 }
 
-.mcp-preview-summary-note {
-    font-size: 0.82em;
-    color: var(--SmartThemeQuoteColor, #888);
-    font-style: italic;
-    margin-top: 2px;
+.mcp-preview-summary small,
+.mcp-preview-meta {
+    opacity: .8;
+    font-size: .86em;
+    line-height: 1.5;
+}
+
+.mcp-preview-meta {
+    margin-bottom: 6px;
 }
 
 .mcp-preview-group-header {
@@ -558,17 +725,20 @@
     padding: 8px;
     border-radius: 4px;
     background: var(--SmartThemeBlurTintColor, rgba(0,0,0,0.05));
-    border-left: 3px solid var(--SmartThemeQuoteColor, #4a90e2);
+    border-left: 3px solid var(--mcp-accent, #4a90e2);
 }
 
 .mcp-preview-msg-header {
     display: flex;
-    justify-content: space-between;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    font-size: 0.85em;
-    color: var(--SmartThemeQuoteColor, #888);
+    gap: 6px 10px;
+    overflow-wrap: anywhere;
     margin-bottom: 4px;
+}
+
+.mcp-preview-msg-header .mcp-scope {
+    font-size: .86em;
 }
 
 .mcp-preview-msg-content {
@@ -576,8 +746,73 @@
     word-break: break-word;
 }
 
+/* ===== 최근 요청 기록 (드로어) ===== */
+#mcp-history summary,
+.mcp-room-guide summary {
+    cursor: pointer;
+    list-style: none;
+    padding: 8px 0;
+}
+
+:is(#mcp-history, .mcp-room-guide) summary::-webkit-details-marker {
+    display: none;
+}
+
+.mcp-history-title,
+.mcp-room-guide summary {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+:is(#mcp-history, .mcp-room-guide)[open] > summary .fa-chevron-down {
+    transform: rotate(180deg);
+}
+
+.mcp-history-item {
+    margin-top: 6px;
+    padding: 0 8px;
+    border: 1px solid var(--SmartThemeBorderColor, #555);
+    border-radius: 5px;
+}
+
+.mcp-history-item summary > :is(b, span) {
+    display: block;
+}
+
+.mcp-history-item summary > span,
+.mcp-history-item li > small {
+    font-size: .88em;
+    opacity: .78;
+}
+
+.mcp-history-item ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.mcp-history-item li {
+    padding: 6px 0;
+    border-top: 1px solid var(--SmartThemeBorderColor, #555);
+    overflow-wrap: anywhere;
+}
+
+.mcp-history-text {
+    max-height: 9em;
+    overflow-y: auto;
+    white-space: pre-wrap;
+}
+
+.mcp-history-missing {
+    opacity: .6;
+}
+
 /* ===== 모바일/좁은 폭 ===== */
 @media (max-width: 600px) {
+    .mcp-popup-root {
+        padding-inline: 0;
+    }
     .mcp-main-tab-btn {
         font-size: 0.9em;
         padding: 6px 8px !important;
@@ -585,16 +820,59 @@
     .mcp-slot-radio {
         gap: 4px;
     }
-    .mcp-slot-role {
-        min-width: 80px;
+    .mcp-summary-box {
+        padding: 0 8px;
     }
+
     .mcp-summary-row {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 2px;
+        grid-template-columns: minmax(5em, 28%) minmax(0, 1fr);
+        gap: 6px;
     }
-    .mcp-summary-label {
-        margin-bottom: 2px;
+
+    .mcp-summary-target,
+    .mcp-summary-chip {
+        gap: 2px 5px;
+    }
+
+    .mcp-apply-table th[data-scope] {
+        width: 16%;
+        font-size: .86em;
+    }
+
+
+    .mcp-apply-table button {
+        padding: 5px;
+        gap: 1px;
+        flex-direction: column;
+        align-items: flex-start;
+    }
+
+    .mcp-apply-table button span {
+        max-width: 100%;
+    }
+
+    .mcp-apply-table button small {
+        margin: 0;
+    }
+
+    .mcp-apply-table button i {
+        display: none;
+    }
+
+    .mcp-injection-fields label {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0;
+    }
+
+    .mcp-injection-fields {
+        gap: 6px;
+    }
+
+    .mcp-slot-radio > span {
+        white-space: normal;
+        min-width: 0;
+        flex: 1;
     }
 }
 
@@ -651,18 +929,21 @@
 .mcp-filter-input {
     width: 100%;
     padding-left: 26px !important;
-    padding-right: 26px !important;
+    padding-right: 38px !important;
     box-sizing: border-box;
 }
 
 .mcp-filter-clear {
     position: absolute;
-    right: 4px;
+    top: 0;
+    bottom: 0;
+    right: 0;
+    width: 36px;
     background: none;
     border: none;
     color: var(--SmartThemeQuoteColor, #888);
     cursor: pointer;
-    padding: 2px 4px;
+    padding: 0;
     font-size: 0.9em;
     line-height: 1;
 }
@@ -785,9 +1066,8 @@
 
 .mcp-search-opts {
     display: flex;
-    gap: 10px;
     flex-wrap: wrap;
-    margin-top: 6px;
+    margin: 0 -5px -8px;
 }
 
 .mcp-search-opt {
@@ -795,6 +1075,7 @@
     align-items: center;
     gap: 4px;
     margin: 0 !important;
+    padding: 6px 5px 8px;
     font-size: 0.85em;
     white-space: nowrap;
 }
@@ -899,5 +1180,403 @@
     }
     .mcp-search-field {
         margin-left: 0;
+    }
+}
+
+/* Mini Prompt의 모달에서만 글씨 크기와 표시 폭을 바꾼다. */
+dialog.popup:has(:is(.mcp-popup-root, .mcp-dialog-content, .mcp-preview-content)),
+#mcp-font-sample {
+    font-size: calc(var(--mainFontSize, 15px) * var(--mcp-font-scale, 1));
+}
+
+dialog.popup:has(.mcp-popup-root) {
+    min-width: 0;
+    width: min(94dvw, clamp(740px, var(--sheldWidth, 65vw), 1060px));
+    box-sizing: border-box;
+}
+
+:is(.mcp-popup-root, .mcp-dialog-content) :is(.text_pole, .mcp-main-tab-btn, .mcp-dialog-btn, .mcp-icon-btn) {
+    font-size: 1em;
+}
+
+:is(.mcp-popup-root, .mcp-dialog-content) .mcp-small-btn {
+    font-size: .9em;
+}
+
+.mcp-heading-actions,
+.mcp-setting-line,
+.mcp-room-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.mcp-setting-line > input {
+    min-width: 0;
+    flex: 1;
+}
+
+.mcp-setting-line > span {
+    white-space: nowrap;
+}
+
+.mcp-dialog-content .mcp-dialog-btn {
+    white-space: normal !important;
+    overflow-wrap: anywhere;
+}
+
+.mcp-target-details > summary,
+.mcp-tagmgr-item summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.mcp-target-details > summary::-webkit-details-marker,
+.mcp-tagmgr-item summary::-webkit-details-marker {
+    display: none;
+}
+
+:is(.mcp-target-details, .mcp-tagmgr-item details) summary .fa-chevron-down {
+    font-size: .8em;
+    margin-inline-start: 4px;
+    opacity: .72;
+}
+
+:is(.mcp-target-details, .mcp-tagmgr-item details)[open] summary .fa-chevron-down {
+    transform: rotate(180deg);
+}
+
+#mcp-full-targets {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: .4em 1em;
+    font-size: .91em;
+    line-height: 1.5;
+    background: rgba(128,128,128,.08);
+    padding: .65em;
+    margin: 0 0 8px;
+    border-radius: 6px;
+}
+
+#mcp-full-targets dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+
+#mcp-budget {
+    font-size: .95em;
+    margin-bottom: 8px;
+}
+
+.mcp-over-budget {
+    border-inline-start: 3px solid #dc8916;
+    border-radius: 4px;
+    background: rgba(232,155,26,.17);
+    font-weight: 600;
+    padding: 6px 10px;
+}
+
+.mcp-popup-root .mcp-room-changed {
+    border-color: #d79b50;
+    background: rgba(226,156,66,.13);
+}
+
+.mcp-room-note {
+    color: inherit;
+    background: none;
+    text-align: left;
+    border: 0;
+    border-top: 1px solid var(--SmartThemeBorderColor, #555);
+    font: inherit;
+    cursor: pointer;
+    width: 100%;
+    overflow-wrap: anywhere;
+}
+
+.mcp-room-note:hover span {
+    text-decoration: underline;
+}
+
+.mcp-room-note span {
+    max-height: 5em;
+    overflow-y: auto;
+}
+
+:is(.mcp-preview-content, .mcp-popup-root) [data-scope="once"] {
+    --mcp-accent: #3dbca7;
+}
+
+:is(.mcp-queued, .mcp-excluded) {
+    font-weight: 600;
+}
+
+.mcp-queued i, .mcp-room-actions [data-room-action="once"] i {
+    color: #3dbca7;
+}
+
+.mcp-excluded i, .mcp-room-actions [data-room-action="exclude"] i {
+    color: #d5934a;
+}
+
+.mcp-apply-table button {
+    flex-wrap: wrap;
+}
+
+.mcp-apply-table button small:is(.mcp-excluded, .mcp-queued) {
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(220,155,64,.2);
+    opacity: 1;
+}
+
+.mcp-room-panel h3 {
+    margin-bottom: 5px;
+}
+
+.mcp-room-title,
+.mcp-room-name {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+
+.mcp-room-title {
+    font-size: .86em;
+    opacity: .82;
+    line-height: 1.45;
+}
+
+.mcp-room-guide {
+    margin-top: 8px;
+    text-align: start;
+    line-height: 1.5;
+}
+
+.mcp-room-guide p {
+    margin: 0 0 1em;
+    font-size: .9em;
+}
+
+.mcp-room-switch {
+    display: flex;
+    align-items: center;
+    gap: .5em;
+    margin: 12px 0 6px;
+    padding: .7em;
+    background: rgba(128,128,128,.13);
+    border-radius: 8px;
+}
+
+#mcp-room-find {
+    margin: 12px 0 6px;
+}
+
+.mcp-room-list {
+    max-height: 48dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.mcp-room-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #555);
+    padding: 8px 0;
+}
+
+.mcp-room-name {
+    flex: 1 1 8em;
+}
+
+.mcp-room-name small {
+    display: block;
+    font-size: .84em;
+    opacity: .8;
+    margin-top: 4px;
+}
+
+.mcp-room-actions {
+    margin-inline-start: auto;
+    flex-wrap: wrap;
+}
+
+.mcp-room-actions .menu_button {
+    margin: 0;
+}
+
+.mcp-backup-review p {
+    margin: 12px 0;
+    line-height: 1.5;
+}
+
+.mcp-backup-review table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.mcp-backup-review :is(td, th) {
+    padding: .35em;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #555);
+    text-align: right;
+}
+
+.mcp-backup-review :is(th, td):first-child {
+    text-align: left;
+}
+
+/* 태그 이름과 세트 개수를 함께 눌러 소속 세트를 펼친다. */
+.mcp-tagmgr-item {
+    align-items: flex-start;
+}
+
+.mcp-tagmgr-item details {
+    min-width: 0;
+    flex: 1;
+}
+
+.mcp-tagmgr-item summary {
+    display: flex;
+    align-items: center;
+    min-height: 40px;
+    gap: 6px;
+}
+
+.mcp-tagmgr-item small {
+    display: block;
+    font-size: .85em;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+    opacity: .82;
+}
+
+.mcp-tagmgr-list {
+    max-height: 50dvh;
+}
+
+.mcp-popup-root .mcp-manage-filter {
+    flex-wrap: nowrap;
+}
+
+.mcp-manage-filter #mcp-manage-tag-filter {
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: none;
+    width: 0;
+}
+
+.mcp-manage-filter #mcp-tag-manage-btn {
+    margin: 0;
+}
+
+.mcp-token-info {
+    white-space: normal;
+}
+
+@media (max-width: 768px), (pointer: coarse) and (max-height: 550px) {
+    dialog.popup:has(.mcp-popup-root) {
+        inset: 0;
+        width: 100dvw !important;
+        min-width: 0 !important;
+        max-width: 100dvw !important;
+        height: 100dvh !important;
+        max-height: 100dvh !important;
+        min-height: 0;
+        border: none;
+        border-radius: 0;
+        margin: 0;
+        padding: max(4px, env(safe-area-inset-top)) max(6px, env(safe-area-inset-right))
+            max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    }
+
+    dialog.popup:has(.mcp-popup-root) .popup-body {
+        max-height: 100% !important;
+        min-height: 0;
+    }
+
+    dialog.popup:has(.mcp-popup-root) .popup-content {
+        margin-top: 0;
+        padding: 0 4px;
+    }
+
+    .mcp-heading-actions {
+        margin-left: auto;
+    }
+
+    .mcp-apply-table .mcp-scope {
+        flex-direction: column;
+        gap: 4px;
+    }
+
+    .mcp-popup-root .mcp-popup-heading {
+        margin-bottom: 6px;
+    }
+
+    .mcp-popup-root .mcp-popup-title {
+        font-size: 1.03em;
+    }
+
+    .mcp-heading-actions .menu_button,
+    .mcp-manage-filter #mcp-tag-manage-btn {
+        padding-inline: 7px !important;
+        min-height: 36px;
+    }
+
+    .mcp-popup-root .mcp-slot-radio > span {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .mcp-manage-filter #mcp-manage-tag-filter {
+        font-size: min(.95em, 4.2vw);
+    }
+
+    .mcp-room-note b {
+        white-space: nowrap;
+        font-size: min(1em, 4.1vw);
+    }
+
+    .mcp-apply-table th[data-scope] .mcp-scope {
+        font-size: min(1em, 4vw);
+    }
+
+    .mcp-popup-root .mcp-set-controls {
+        flex-wrap: nowrap;
+    }
+
+    .mcp-popup-root .mcp-set-controls > select {
+        flex: 1 1 0;
+        width: 0;
+    }
+
+    .mcp-tagmgr-item {
+        gap: 4px;
+        padding: 4px;
+    }
+}
+
+@media (max-width: 480px) {
+    #mcp-apply-tag-filter,
+    #mcp-global-search::placeholder {
+        font-size: min(1em, 5.25vw);
+    }
+
+    .mcp-heading-actions i, .mcp-popup-title i, #mcp-tag-manage-btn i {
+        display: none;
+    }
+
+    .mcp-heading-actions .mcp-small-btn,
+    #mcp-tag-manage-btn {
+        font-size: min(.9em, 4vw);
+    }
+
+    .mcp-room-actions .mcp-small-btn {
+        font-size: .84em;
+        padding: 6px 8px !important;
+    }
+
+    .mcp-preview-msg-header {
+        column-gap: 6px;
     }
 }
