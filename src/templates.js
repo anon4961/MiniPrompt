@@ -104,7 +104,7 @@ export const DRAWER_HTML = `
                     <input type="number" class="text_pole" id="mcp-token-budget" min="0" max="${MAX_BUDGET}" step="1" inputmode="numeric">
                     <span>토큰</span>
                 </div>
-                <small class="mcp-hint">전체 주입량이 예산을 넘으면 패널에서 경고를 띄웁니다.</small>
+                <small class="mcp-hint">슬롯별 예상 토큰 합계가 예산을 넘으면 경고만 표시합니다. 모델에 따라 메시지 처리 비용이 포함될 수 있습니다. 0은 경고 끄기입니다.</small>
             </div>
             <hr class="mcp-hr">
 

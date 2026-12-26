@@ -17,7 +17,7 @@ function norm(str) {
 /**
  * 태그 필터 + 이름 검색어로 세트 배열 필터링
  * @param {object[]} sets
- * @param {string} tagFilter - TAG_FILTER_ALL | TAG_FILTER_UNTAGGED | 태그명
+ * @param {string|symbol} tagFilter - TAG_FILTER_ALL | TAG_FILTER_UNTAGGED | 태그명
  * @param {string} nameQuery
  * @returns {object[]}
  */
@@ -72,7 +72,7 @@ function makeSnippet(text, query, pad = 30) {
  * @param {boolean} opts.searchNames    - 세트 이름 검색
  * @param {boolean} opts.searchContent  - 슬롯 내용 + 슬롯 이름 검색
  * @param {boolean} opts.searchNotes    - 세트 메모 + 슬롯 메모 검색
- * @param {string}  opts.tagFilter      - 태그 필터
+ * @param {string|symbol} opts.tagFilter      - 태그 필터
  * @param {number}  opts.maxResults     - 결과 상한 (기본 200)
  * @returns {{results: object[], truncated: boolean}}
  *   result: { setId, setName, slotId, slotLabel, field, snippet }

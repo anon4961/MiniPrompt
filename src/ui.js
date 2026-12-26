@@ -17,7 +17,7 @@ import {
     UNTAGGED_LABEL,
     createEmptySlot,
 } from './constants.js';
-import { backupStats, exportBackup, restoreBackup } from './backup.js';
+import { backupStats, exportBackup, restoreBackup, saveRestoredSettings } from './backup.js';
 import { openRoomControls } from './chat-controls.js';
 import { DRAWER_HTML, POPUP_HTML } from './templates.js';
 import {
@@ -46,7 +46,7 @@ import {
     getTagUsageCount,
     toggleSetTag,
 } from './storage.js';
-import { previewText, estimateTokens } from './macros.js';
+import { previewText, countSlots } from './macros.js';
 import { getActivePlan, getPreviewMessages } from './injection.js';
 import { clearHistory, getHistory, onHistoryChange } from './history.js';
 import {
@@ -142,22 +142,27 @@ function populateTagFilter(selectId, currentValue) {
     }
 
     const opts = [
-        `<option value="${TAG_FILTER_ALL}">태그 분류별 세트 보기 • 전체(${sets.length})</option>`,
+        `<option value="">태그 분류별 세트 보기 • 전체(${sets.length})</option>`,
     ];
     for (const t of tags) {
         const cnt = counts.get(t) ?? 0;
         opts.push(`<option value="${escapeHtml(t)}">${escapeHtml(t)} (${cnt})</option>`);
     }
     if (untaggedCount > 0) {
-        opts.push(`<option value="${TAG_FILTER_UNTAGGED}">${UNTAGGED_LABEL} (${untaggedCount})</option>`);
+        opts.push(`<option data-untagged value="">${UNTAGGED_LABEL} (${untaggedCount})</option>`);
     }
     select.innerHTML = opts.join('');
 
     // 현재 값이 유효하지 않으면 전체로 되돌림
     const valid = [TAG_FILTER_ALL, ...tags];
     if (untaggedCount) valid.push(TAG_FILTER_UNTAGGED);
-    select.value = valid.includes(currentValue) ? currentValue : TAG_FILTER_ALL;
-    return select.value;
+    select.selectedIndex = Math.max(0, valid.indexOf(currentValue));
+    return valid[select.selectedIndex];
+}
+
+function selectedTagFilter(select) {
+    if (select.selectedIndex <= 0) return TAG_FILTER_ALL;
+    return select.selectedOptions[0].hasAttribute('data-untagged') ? TAG_FILTER_UNTAGGED : select.value;
 }
 
 /**
@@ -280,11 +285,10 @@ function scheduleTokenCounts(delay = 0) {
     tokenTimer = setTimeout(async () => {
         const ctx = getContext();
         const cards = Array.from(document.querySelectorAll('#mcp-slot-list .mcp-slot-card'));
-        const results = await Promise.all(cards.map(card => {
-            const content = card.querySelector('.mcp-slot-content').value;
-            return estimateTokens(previewText(content, ctx), ctx);
-        }));
-        if (revision !== tokenRevision || !info.isConnected) return;
+        const current = () => revision === tokenRevision && info.isConnected;
+        const texts = cards.map(card => previewText(card.querySelector('.mcp-slot-content').value, ctx));
+        const results = await countSlots(texts, ctx, current);
+        if (!current()) return;
         let total = 0;
         cards.forEach((card, i) => {
             card.querySelector('.mcp-slot-token-info').textContent = `약 ${results[i]} 토큰`;
@@ -299,10 +303,13 @@ function breaksSystemBlock({ position, role }) {
     return position !== 'in_chat' && role !== 'system';
 }
 
-function roleHintText(position) {
-    const place = position === 'after_main' ? '바로 뒤에' : '이전에';
-    return `Gemini와 Claude를 사용하는 경우 맨 앞의 연속된 System 프롬프트만 시스템 지시로 처리됩니다. 이 조각프롬을 메인프롬프트 ${place} User/Assistant 지시로 넣는 경우, 뒤따르는 모든 시스템 프롬프트(페르소나, 캐릭터정보, 월드인포 등)가 User role로 들어가 프리셋의 구조가 크게 바뀌게 됩니다. 따라서 System role로 두는 것을 권장합니다.`;
+function positionHint(position) {
+    if (position === 'in_chat') return 'Depth 0은 맨 끝입니다. 같은 깊이의 Mini Prompt 조각은 Order가 작을수록 앞에 옵니다. 기본값은 100입니다.';
+    const side = position === 'before_main' ? '앞' : '뒤';
+    return `프리셋의 Main Prompt ${side}에 넣습니다. Main Prompt를 옮기면 이 조각도 따라갑니다.`;
 }
+
+const roleHint = 'Gemini와 Claude에서 시스템 지시를 사용할 때는 System을 권장합니다. User나 Assistant를 넣으면 그 뒤의 캐릭터 설명과 월드 인포가 일반 대화로 처리될 수 있습니다.';
 
 function renderSlotCard(slot, showNotes) {
     const isInChat = slot.position === 'in_chat';
@@ -352,11 +359,11 @@ function renderSlotCard(slot, showNotes) {
                         </select>
                     </label>
                 </div>
-                <small class="mcp-order-hint" ${isInChat ? '' : 'hidden'}>Depth 0은 맨 끝입니다. 같은 깊이의 Mini Prompt 조각은 Order가 작을수록 앞에 옵니다. 기본값은 100입니다.</small>
-                <small class="mcp-role-hint" ${breaksSystemBlock(slot) ? '' : 'hidden'}><i class="fa-solid fa-triangle-exclamation"></i> <span>${roleHintText(slot.position)}</span></small>
+                <small class="mcp-order-hint">${positionHint(slot.position)}</small>
+                <small class="mcp-role-hint" ${breaksSystemBlock(slot) ? '' : 'hidden'}><i class="fa-solid fa-triangle-exclamation"></i> <span>${roleHint}</span></small>
             </div>
         </div>
-        <textarea class="text_pole mcp-slot-content" rows="4" placeholder="여기에 주입할 프롬프트를 입력하세요. {{char}}, {{user}} 등 매크로 사용 가능">${escapeHtml(slot.content || '')}</textarea>
+        <textarea class="text_pole mcp-slot-content" rows="4" placeholder="여기에 주입할 프롬프트를 입력하세요. {{char}}, {{user}} 등 매크로 사용 가능"></textarea>
         ${showNotes ? `
         <div class="mcp-slot-note-row">
             <i class="fa-solid fa-note-sticky mcp-slot-note-icon" title="메모 (주입되지 않음)"></i>
@@ -388,15 +395,15 @@ function refreshSlotList() {
 
     const showNotes = getSettings().ui.showSlotNotes;
     listEl.innerHTML = set.slots.map(slot => renderSlotCard(slot, showNotes)).join('');
-    bindSlotCardEvents();
+    bindSlotCardEvents(set.slots);
     setupSortable(listEl);
 }
 
-function bindSlotCardEvents() {
+function bindSlotCardEvents(slots) {
     const listEl = document.getElementById('mcp-slot-list');
     if (!listEl) return;
 
-    listEl.querySelectorAll('.mcp-slot-card').forEach(card => {
+    listEl.querySelectorAll('.mcp-slot-card').forEach((card, index) => {
         const slotId = card.getAttribute('data-slot-id');
         if (!slotId) return;
 
@@ -423,7 +430,6 @@ function bindSlotCardEvents() {
             const position = card.querySelector('.mcp-slot-position:checked')?.value;
             const hint = card.querySelector('.mcp-role-hint');
             hint.hidden = !breaksSystemBlock({ position, role: roleSelect.value });
-            hint.querySelector('span').textContent = roleHintText(position);
         };
         if (roleSelect) {
             roleSelect.addEventListener('change', () => {
@@ -441,7 +447,7 @@ function bindSlotCardEvents() {
                 handleSlotUpdate(slotId, { position: radio.value });
                 const disabled = radio.value !== 'in_chat';
                 depthInput.disabled = orderInput.disabled = disabled;
-                card.querySelector('.mcp-order-hint').hidden = disabled;
+                card.querySelector('.mcp-order-hint').textContent = positionHint(radio.value);
                 updateRoleHint();
             });
         });
@@ -457,6 +463,8 @@ function bindSlotCardEvents() {
         }
 
         const contentArea = card.querySelector('.mcp-slot-content');
+        // HTML 파서는 textarea 여는 태그 뒤의 첫 줄바꿈을 생략한다.
+        contentArea.value = slots[index].content;
         let hasContent = !!contentArea.value.trim();
         contentArea.addEventListener('input', () => {
             handleSlotUpdate(slotId, { content: contentArea.value });
@@ -484,6 +492,7 @@ function bindSlotCardEvents() {
 function handleSlotUpdate(slotId, updates) {
     if (!uiState.currentSetId) return;
     updateSlot(uiState.currentSetId, slotId, updates);
+    if ('label' in updates || 'content' in updates || 'note' in updates) scheduleSearch();
 }
 
 async function handleSlotDelete(slotId) {
@@ -495,6 +504,7 @@ async function handleSlotDelete(slotId) {
         if (!ok) return;
     }
     deleteSlot(uiState.currentSetId, slotId);
+    renderSearchResults();
     refreshSlotList();
     refreshSetMeta();
     renderActiveSummary();
@@ -590,7 +600,13 @@ function renderSnippet(sn) {
     return `${escapeHtml(sn.before)}<mark class="mcp-search-hit">${escapeHtml(sn.match)}</mark>${escapeHtml(sn.after)}`;
 }
 
+function scheduleSearch() {
+    clearTimeout(_searchDebounceTimer);
+    if (uiState.searchQuery.trim()) _searchDebounceTimer = setTimeout(renderSearchResults, 200);
+}
+
 function renderSearchResults() {
+    clearTimeout(_searchDebounceTimer);
     const box = document.getElementById('mcp-search-results');
     if (!box) return;
 
@@ -693,20 +709,23 @@ async function showSetTagsDialog() {
     const set = getSet(uiState.currentSetId);
     if (!set) return;
 
-    const buildHtml = () => {
-        const cur = getSet(uiState.currentSetId);
+    const rows = () => {
         const tags = getAllTags();
-        const list = tags.length === 0
-            ? '<div class="mcp-search-empty">태그가 없습니다. 아래에서 새로 만들어보세요.</div>'
-            : tags.map(t => `
-                <label class="mcp-bind-item ${cur.tags?.includes(t) ? 'mcp-bind-item-on' : ''}">
-                    <input type="checkbox" class="mcp-tagdlg-cb" data-tag="${escapeHtml(t)}" ${cur.tags?.includes(t) ? 'checked' : ''}>
+        if (!tags.length) return '<div class="mcp-search-empty">태그가 없습니다. 아래에서 새로 만들어보세요.</div>';
+        return tags.map(t => {
+            const checked = set.tags.includes(t);
+            return `
+                <label class="mcp-bind-item ${checked ? 'mcp-bind-item-on' : ''}">
+                    <input type="checkbox" class="mcp-tagdlg-cb" data-tag="${escapeHtml(t)}" ${checked ? 'checked' : ''}>
                     <span class="mcp-bind-name">${escapeHtml(t)}</span>
-                </label>`).join('');
+                </label>`;
+        }).join('');
+    };
+    const buildHtml = () => {
         return `
 <div class="mcp-dialog-content">
-    <p><b>${escapeHtml(cur.name)}</b> 의 태그를 지정합니다.</p>
-    <div class="mcp-bind-list mcp-tagdlg-list">${list}</div>
+    <p><b>${escapeHtml(set.name)}</b>의 태그를 지정합니다.</p>
+    <div class="mcp-bind-list mcp-tagdlg-list">${rows()}</div>
     <div class="mcp-filter-bar" style="margin-top:10px;">
         <input type="text" id="mcp-tagdlg-new" class="text_pole flex1" placeholder="새 태그 이름">
         <button type="button" class="menu_button mcp-small-btn" id="mcp-tagdlg-add">
@@ -716,39 +735,27 @@ async function showSetTagsDialog() {
 </div>`;
     };
 
-    const bind = (rowsOnly = false) => {
-        document.querySelectorAll('.mcp-tagdlg-cb').forEach(cb => {
-            cb.addEventListener('change', () => {
-                const tag = cb.getAttribute('data-tag');
-                if (!tag) return;
-                toggleSetTag(uiState.currentSetId, tag);
-                cb.closest('.mcp-bind-item')?.classList.toggle('mcp-bind-item-on', cb.checked);
-                refreshSetTagsAndNote();
-            });
+    const bind = () => {
+        const list = document.querySelector('.mcp-tagdlg-list');
+        list?.addEventListener('change', event => {
+            const cb = event.target.closest('.mcp-tagdlg-cb');
+            if (!cb?.dataset.tag) return;
+            toggleSetTag(set.id, cb.dataset.tag);
+            cb.closest('.mcp-bind-item')?.classList.toggle('mcp-bind-item-on', cb.checked);
+            refreshSetTagsAndNote();
         });
-        if (rowsOnly) return;
         const addBtn = document.getElementById('mcp-tagdlg-add');
         const newInput = document.getElementById('mcp-tagdlg-new');
         const doAdd = () => {
             const name = (newInput?.value || '').trim();
             if (!name) return;
-            if (getSet(uiState.currentSetId).tags.includes(name)) {
+            if (set.tags.includes(name)) {
                 toast('이미 이 세트에 지정한 태그입니다.', 'info');
                 return;
             }
-            toggleSetTag(uiState.currentSetId, name);
+            toggleSetTag(set.id, name);
             if (newInput) newInput.value = '';
-            // 목록 다시 그리기
-            const listEl = document.querySelector('.mcp-tagdlg-list');
-            if (listEl) {
-                const cur = getSet(uiState.currentSetId);
-                listEl.innerHTML = getAllTags().map(t => `
-                    <label class="mcp-bind-item ${cur.tags?.includes(t) ? 'mcp-bind-item-on' : ''}">
-                        <input type="checkbox" class="mcp-tagdlg-cb" data-tag="${escapeHtml(t)}" ${cur.tags?.includes(t) ? 'checked' : ''}>
-                        <span class="mcp-bind-name">${escapeHtml(t)}</span>
-                    </label>`).join('');
-                bind(true);
-            }
+            if (list) list.innerHTML = rows();
             refreshSetTagsAndNote();
         };
         if (addBtn) addBtn.addEventListener('click', doAdd);
@@ -967,7 +974,7 @@ function bindPopupControls() {
     const applyTagFilter = document.getElementById('mcp-apply-tag-filter');
     if (applyTagFilter) {
         applyTagFilter.addEventListener('change', () => {
-            uiState.applyTagFilter = applyTagFilter.value || TAG_FILTER_ALL;
+            uiState.applyTagFilter = selectedTagFilter(applyTagFilter);
             renderApplyTable();
         });
     }
@@ -996,11 +1003,9 @@ function bindPopupControls() {
     if (globalSearch) {
         globalSearch.value = uiState.searchQuery;
         globalSearch.addEventListener('input', () => {
-            clearTimeout(_searchDebounceTimer);
-            _searchDebounceTimer = setTimeout(() => {
-                uiState.searchQuery = globalSearch.value;
-                renderSearchResults();
-            }, 200);
+            uiState.searchQuery = globalSearch.value;
+            if (uiState.searchQuery.trim()) scheduleSearch();
+            else renderSearchResults();
         });
     }
     const globalSearchClear = document.getElementById('mcp-global-search-clear');
@@ -1026,7 +1031,7 @@ function bindPopupControls() {
     const manageTagFilter = document.getElementById('mcp-manage-tag-filter');
     if (manageTagFilter) {
         manageTagFilter.addEventListener('change', () => {
-            uiState.manageTagFilter = manageTagFilter.value || TAG_FILTER_ALL;
+            uiState.manageTagFilter = selectedTagFilter(manageTagFilter);
             refreshSetSelect();
             refreshSetTagsAndNote();
             refreshSetMeta();
@@ -1047,7 +1052,9 @@ function bindPopupControls() {
     const setNote = document.getElementById('mcp-set-note');
     if (setNote) {
         setNote.addEventListener('input', () => {
-            if (uiState.currentSetId) updateSet(uiState.currentSetId, { note: setNote.value });
+            if (!uiState.currentSetId) return;
+            updateSet(uiState.currentSetId, { note: setNote.value });
+            scheduleSearch();
         });
         setNote.addEventListener('change', () => {
             if (!uiState.currentSetId) return;
@@ -1142,6 +1149,7 @@ function bindPopupControls() {
             }
             const newSlot = createEmptySlot('새 슬롯');
             addSlot(uiState.currentSetId, newSlot);
+            renderSearchResults();
             refreshSlotList();
             refreshSetMeta();
             renderActiveSummary();
@@ -1252,14 +1260,25 @@ async function showRestoreDialog(data) {
             return;
         }
     }
-    restoreBackup(data);
+    const saving = restoreBackup(data, saveRestoredSettings);
+    clearHistory();
     uiState.currentSetId = null;
     uiState.applyTagFilter = uiState.manageTagFilter = TAG_FILTER_ALL;
     uiState.applyNameQuery = uiState.searchQuery = '';
     for (const el of document.querySelectorAll('#mcp-apply-name-search, #mcp-global-search')) el.value = '';
     syncDrawer();
     refreshPopup();
-    toast(`전체 복원 완료 · 세트 ${backup['세트']}개, 슬롯 ${backup['슬롯']}개`, 'success');
+    const warn = event => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    try {
+        if (await saving) {
+            toast(`전체 복원 완료 · 세트 ${backup['세트']}개, 슬롯 ${backup['슬롯']}개`, 'success');
+        } else {
+            toast('백업을 적용했지만 서버 저장은 확인하지 못했습니다. 탭을 닫지 말고 연결 상태를 확인하세요.', 'warning');
+        }
+    } finally {
+        window.removeEventListener('beforeunload', warn);
+    }
 }
 
 async function handleImportFile(file, backupOnly = false) {
@@ -1354,10 +1373,12 @@ async function showPreviewDialog() {
         return;
     }
     const { tokenBudget, showTokenCount } = getSettings(ctx).ui;
+    const popup = uiState.popupInstance;
+    const current = () => popup && popup === uiState.popupInstance;
     const tokens = showTokenCount || tokenBudget
-        ? await Promise.all(messages.map(m => estimateTokens(m.content, ctx)))
+        ? await countSlots(messages.map(m => m.content), ctx, current)
         : null;
-    if (uiState.popupInstance) await textDialog(previewHtml(messages, tokens, tokenBudget, showTokenCount), '주입 미리보기');
+    if (current()) await textDialog(previewHtml(messages, tokens, tokenBudget, showTokenCount), '주입 미리보기');
 }
 
 // ===== 고아 binding 정리 =====

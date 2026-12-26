@@ -21,8 +21,8 @@ export const LOG_PREFIX = '[Mini Prompt]';
 export const LOG_PREFIX_DEV = '[MiniCustomPrompt]';
 
 // 태그 필터 특수값
-export const TAG_FILTER_ALL = '__all__';
-export const TAG_FILTER_UNTAGGED = '__untagged__';
+export const TAG_FILTER_ALL = Symbol('all');
+export const TAG_FILTER_UNTAGGED = Symbol('untagged');
 export const UNTAGGED_LABEL = '미분류';
 
 // 슬롯 기본값

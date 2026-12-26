@@ -1,18 +1,29 @@
-/** 실제로 완료된 이름 변경만 처리한다. 채팅 이동·취소는 매핑을 바꾸지 않는다. */
+/** 요청 분류와 예약 소모, 채팅 전환과 이름 변경을 호스트 이벤트에 연결한다. */
 import { getContext, supportsOnce } from './context.js';
 import { confirmSent, finishRequests, markStopped, recordRequest } from './history.js';
-import { onPromptReady } from './injection.js';
+import { getActivePlan, onPromptReady } from './injection.js';
+import { trackMainPositions } from './main-position.js';
 import { allowsInjection, isReply, trackRequests, watchSlashCommands } from './requests.js';
-import { getScopeTargets, finishOnce, migrateChatKey, migrateCharacterKey, migratePresetKey } from './storage.js';
+import { getScopeTargets, rememberOpenRoom, finishOnce, migrateChatKey, migrateCharacterKey, migratePresetKey } from './storage.js';
+
+const hooked = new WeakSet();
 
 export function setupEventHooks(ctx, refresh) {
+    watchSlashCommands(ctx);
+    if (hooked.has(ctx.eventSource)) return;
+    hooked.add(ctx.eventSource);
+    rememberOpenRoom(ctx);
     const events = ctx.eventTypes ?? ctx.event_types;
     const on = (name, handler) => {
         if (events[name]) ctx.eventSource.on(events[name], handler);
     };
 
     const requests = trackRequests(ctx);
-    watchSlashCommands(ctx);
+    const positions = trackMainPositions(ctx);
+    if (positions) {
+        on('CHAT_COMPLETION_PROMPT_READY', positions.capture);
+        ctx.eventSource.makeFirst?.(events.CHAT_COMPLETION_PROMPT_READY, positions.capture);
+    }
     // 슬래시 명령이 나중에 등록되는 환경을 위해 한 번 더 확인한다.
     on('APP_READY', () => watchSlashCommands());
 
@@ -20,11 +31,14 @@ export function setupEventHooks(ctx, refresh) {
     let parallel = false;
     // 예약 세트를 넣어 보냈고 아직 답변을 받지 못한 요청
     let pending;
+    let continuation;
     const release = () => {
         parallel = false;
         pending = undefined;
+        continuation = undefined;
     };
     const reset = () => {
+        positions?.clear();
         requests.clear();
         release();
     };
@@ -33,14 +47,26 @@ export function setupEventHooks(ctx, refresh) {
         if (requests.replying || pending) parallel = true;
     });
     ctx.eventSource.on('js_generation_started', id => requests.endScript(id));
-    on('GENERATE_AFTER_COMBINE_PROMPTS', data => {
-        if (!data?.dryRun) requests.combined();
-    });
+    const prepare = data => {
+        if (data?.dryRun) return;
+        requests.combined();
+        if (positions && requests.mayInject()) {
+            positions.prepare(getActivePlan(getContext(), { allowOnce: requests.replying }).slots);
+        }
+    };
+    on('GENERATE_AFTER_COMBINE_PROMPTS', prepare);
+    if (positions) ctx.eventSource.makeLast?.(events.GENERATE_AFTER_COMBINE_PROMPTS, prepare);
     on('GENERATION_STARTED', (type, options, dryRun) => {
         if (dryRun) return;
         const replying = requests.replying;
         if (requests.start(type, options?.quiet_prompt) === 'reply') {
             release();
+            if (['continue', 'append', 'appendFinal'].includes(type)) {
+                const last = getContext().chat?.at(-1);
+                if (last && !last.is_user && !last.is_system && typeof last.mes === 'string') {
+                    continuation = { message: last, text: last.mes };
+                }
+            }
             return;
         }
         // quiet 요청(/gen, 다른 확장)은 응답과 병렬로 실행될 수 있다. 진행 중인 응답의 예약 상태를 지우지 않는다.
@@ -55,6 +81,7 @@ export function setupEventHooks(ctx, refresh) {
     // 스트리밍은 ENDED 뒤에 MESSAGE_RECEIVED를 보낸다. 다른 확장이 수신
     // 처리를 늦추더라도 완료된 스트림의 예약을 남겨 둔다.
     on('GENERATION_ENDED', () => {
+        positions?.unregister();
         finishRequests();
         requests.ended();
         if (!pending) return;
@@ -69,28 +96,47 @@ export function setupEventHooks(ctx, refresh) {
     });
     on('MESSAGE_RECEIVED', (index, type) => {
         if (!pending || !isReply(type)) return;
-        const { chatKey, tickets } = pending;
+        const { chatKey, tickets, previous } = pending;
         release();
         const live = getContext();
         const msg = live.chat?.[index];
         const stream = live.streamingProcessor;
         if (stream?.isStopped || stream?.abortController?.signal?.aborted) return;
         if (!msg || msg.is_user || msg.is_system || typeof msg.mes !== 'string') return;
-        const text = msg.mes.trim();
+        // appendFinal과 스트리밍 완료 이벤트는 기존 본문을 포함한다.
+        let text = msg.mes.trim();
+        if (previous && (msg === previous.message || previous.inPrompt || stream?.continueMessage === previous.text)) {
+            const original = previous.text.trim();
+            if (text.startsWith(original)) text = text.slice(original.length).trim();
+        }
         if (!text || text === '...') return;
         if (getScopeTargets(live).find(t => t.id === 'chat').key !== chatKey) return;
         if (finishOnce(chatKey, tickets)) refresh();
     });
+    const confirm = data => {
+        positions?.strip(data?.messages);
+        const record = confirmSent(data?.messages, data?.type, pending?.record);
+        if (!pending || record !== pending.record) return;
+        // 같은 세트의 슬롯이 하나라도 최종 본문에 남으면 해당 예약만 사용한다.
+        const included = new Set(record.pieces.filter(p => p.once && !p.missing).map(p => p.setId));
+        for (const id of pending.tickets.keys()) if (!included.has(id)) pending.tickets.delete(id);
+    };
+    on('CHAT_COMPLETION_SETTINGS_READY', confirm);
     const inject = (kind, data) => {
         const result = onPromptReady(data);
         if (!result) return;
-        recordRequest(kind, result.pieces, result.paused);
+        result.record = recordRequest(kind, result.pieces, result.paused, data.chat);
+        // 다른 확장이 등록한 설정 변경 리스너의 처리 결과까지 대조한다.
+        if (result.pieces.length && events.CHAT_COMPLETION_SETTINGS_READY) {
+            ctx.eventSource.makeLast?.(events.CHAT_COMPLETION_SETTINGS_READY, confirm);
+        }
         return result;
     };
     // generateRaw도 CHAT_COMPLETION_PROMPT_READY를 보낸다. 일반 채팅의 조립이
     // 끝난 시점을 사용해 독립적인 요약·분류 요청에 채팅 설정이 섞이지 않게 한다.
     if (events.GENERATE_AFTER_DATA) {
         on('GENERATE_AFTER_DATA', (data, dryRun) => {
+            const main = positions?.take(data?.prompt);
             if (dryRun) return;
             const kind = requests.identify(data?.prompt);
             if (!allowsInjection(kind)) {
@@ -99,15 +145,25 @@ export function setupEventHooks(ctx, refresh) {
             }
             // 답변이 확실할 때만 다음 1회를 넣는다. 구별할 수 없으면 예약을 남긴다.
             const once = kind === 'reply' && supportsOnce(ctx);
-            const result = inject(kind, { chat: data?.prompt, allowOnce: once });
-            if (kind === 'reply') pending = result?.tickets.size ? result : undefined;
+            if (once && continuation) {
+                continuation.inPrompt = Array.isArray(data?.prompt) && data.prompt.some(m =>
+                    m?.role === 'assistant' && m.content === continuation.text);
+            }
+            const result = inject(kind, { chat: data?.prompt, allowOnce: once, main });
+            if (kind === 'reply') {
+                pending = result?.tickets.size ? { ...result, previous: continuation } : undefined;
+                continuation = undefined;
+            }
         });
     } else {
         on('CHAT_COMPLETION_PROMPT_READY', data => { inject('unknown', data); });
     }
-    on('CHAT_COMPLETION_SETTINGS_READY', data => confirmSent(data?.messages));
-    on('CHAT_CHANGED', () => { reset(); refresh(); });
-    on('MAIN_API_CHANGED', refresh);
+    on('CHAT_CHANGED', () => {
+        reset();
+        rememberOpenRoom();
+        refresh();
+    });
+    on('MAIN_API_CHANGED', () => { positions?.clear(); refresh(); });
     on('PRESET_CHANGED', refresh);
     // 구버전은 PRESET_CHANGED 없이 이 이벤트만 보낸다.
     if (!events.PRESET_CHANGED) on('OAI_PRESET_CHANGED_AFTER', refresh);

@@ -84,13 +84,21 @@ export function getPreviewMessages(ctx = getContext()) {
  * SillyTavern의 메시지 배열 참조와 기존 메시지의 부가 필드를 유지한다.
  * 실제로 넣은 메시지와 그 슬롯을 돌려준다.
  */
-export function injectSlots(chat, slots, substitute) {
-    const pieces = [];
-    if (!slots.length) return pieces;
-    const mainEnd = chat[0]?.role === 'system' ? 1 : 0;
-    const result = [];
-    let cursor = 0;
+export function injectSlots(chat, slots, substitute, main) {
+    if (!slots.length) return [];
+    const first = chat[0]?.role === 'system' ? 1 : 0;
+    // 위치를 전달하는 API가 없는 구버전 호스트에서만 종전 동작을 유지한다.
+    main ??= { before_main: { index: 0 }, after_main: { index: first } };
+    const groups = new Map();
     for (const slot of slots) {
+        let point = main[slot.position];
+        if (slot.position === 'in_chat') {
+            let index = Math.max(first, chat.length - slot.depth);
+            // 함수 호출과 연속된 tool 응답 사이를 분리하면 일부 API가 요청을 거절한다.
+            while (index > first && chat[index]?.role === 'tool') index--;
+            point = { index };
+        }
+        if (!point) continue;
         let content;
         try {
             content = substitute(slot.content);
@@ -99,20 +107,38 @@ export function injectSlots(chat, slots, substitute) {
             continue;
         }
         if (typeof content !== 'string' || !content.trim()) continue;
-        let index = 0;
-        if (slot.position === 'after_main') index = mainEnd;
-        if (slot.position === 'in_chat') {
-            index = Math.max(mainEnd, chat.length - slot.depth);
-            // 함수 호출과 연속된 tool 응답 사이를 분리하면 일부 API가 요청을 거절한다.
-            while (index > mainEnd && chat[index]?.role === 'tool') index--;
-        }
-        while (cursor < index) result.push(chat[cursor++]);
-        const message = { role: slot.role, content };
-        result.push(message);
-        pieces.push({ slot, message });
+        const { index, line = 0 } = point;
+        if (!groups.has(index)) groups.set(index, new Map());
+        const cuts = groups.get(index);
+        if (!cuts.has(line)) cuts.set(line, []);
+        cuts.get(line).push({ slot, message: { role: slot.role, content } });
     }
-    if (!pieces.length) return pieces;
-    while (cursor < chat.length) result.push(chat[cursor++]);
+    if (!groups.size) return [];
+
+    // 메인이 대화 중간에 있으면 Depth 슬롯이 메인보다 앞에 올 수 있다.
+    // 합쳐진 메시지를 나눠도 그 이후 슬롯의 Depth는 바뀌지 않는다.
+    const result = [];
+    const pieces = [];
+    for (let i = 0; i <= chat.length; i++) {
+        const original = chat[i];
+        const cuts = groups.get(i);
+        let start = 0;
+        let lines;
+        if (cuts) {
+            for (const cut of [...cuts.keys()].sort((a, b) => a - b)) {
+                if (cut) {
+                    lines ??= original.content.split('\n');
+                    result.push({ ...original, content: lines.slice(start, cut).join('\n') });
+                    start = cut;
+                }
+                for (const piece of cuts.get(cut)) {
+                    result.push(piece.message);
+                    pieces.push(piece);
+                }
+            }
+        }
+        if (i < chat.length) result.push(lines ? { ...original, content: lines.slice(start).join('\n') } : original);
+    }
     for (let i = 0; i < result.length; i++) chat[i] = result[i];
     return pieces;
 }
@@ -122,9 +148,11 @@ export function onPromptReady(data) {
     try {
         const ctx = getContext();
         const { slots, chatKey, paused } = getActivePlan(ctx, { allowOnce: data.allowOnce === true });
-        const pieces = injectSlots(data.chat, slots, text => ctx.substituteParams(text));
+        const missing = data.main && slots.some(s => s.position !== 'in_chat' && !data.main[s.position]);
+        const pieces = injectSlots(data.chat, slots, text => ctx.substituteParams(text), data.main);
         const tickets = new Map(pieces.filter(p => p.slot.ticket).map(p => [p.slot.setId, p.slot.ticket]));
-        return { chatKey, tickets, pieces, paused };
+        return { chatKey, tickets, pieces, paused: missing
+            ? '메인 위치를 확인할 수 없는 슬롯은 건너뛰었습니다. 프리셋의 Main Prompt를 확인하세요.' : paused };
     } catch (error) {
         console.error(LOG_PREFIX_DEV, '주입 중 오류', error);
     }

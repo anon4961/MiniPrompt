@@ -36,6 +36,18 @@ function migrateNestedSets(settings) {
     }
 }
 
+// v1에서 복사했던 원본은 이미 v5인 설정과 구버전 전체 백업에도 남아 있을 수 있다.
+export function removeLegacyCopies(settings) {
+    let changed = false;
+    for (const key of ['characters', 'chats']) {
+        if (Object.hasOwn(settings, key)) {
+            delete settings[key];
+            changed = true;
+        }
+    }
+    return changed;
+}
+
 /** 기존 character/chat 키와 적용 순서를 유지하고, 새 범위는 빈 상태로 시작한다. */
 export function initSettings(ctx = getContext()) {
     const store = ctx.extensionSettings;
@@ -130,6 +142,7 @@ export function initSettings(ctx = getContext()) {
         if (pruneRule(settings, key)) changed = true;
     }
     if (!settings.version || settings.version < DATA_VERSION) setIfChanged(settings, 'version', DATA_VERSION);
+    if (settings.version === DATA_VERSION && removeLegacyCopies(settings)) changed = true;
     if (changed) ctx.saveSettingsDebounced();
     return settings;
 }
@@ -146,6 +159,18 @@ function makePresetKey(name) {
     return typeof name === 'string' && name.trim() ? 'openai:' + name : null;
 }
 
+// /ask는 CHAT_CHANGED 없이 발화자와 ctx.chatId를 함께 바꾼다.
+// 캐릭터 범위는 발화자를 따르지만, 대화 단위의 설정은 열린 방을 따른다.
+const openRooms = new WeakMap();
+export function rememberOpenRoom(ctx = getContext()) {
+    const owner = ctx.characters?.[ctx.characterId];
+    if ((ctx.groupId != null && ctx.groupId !== '') || !owner?.avatar) {
+        openRooms.delete(ctx.eventSource);
+        return;
+    }
+    openRooms.set(ctx.eventSource, { avatar: owner.avatar, file: ctx.chatId ?? ctx.getCurrentChatId?.() ?? owner.chat });
+}
+
 /** 프리셋 이름은 선택 목록의 숫자 인덱스와 달리 재시작·목록 변경 후에도 유지된다. */
 export function getScopeTargets(ctx = getContext()) {
     const groupId = ctx.groupId;
@@ -154,6 +179,9 @@ export function getScopeTargets(ctx = getContext()) {
     const group = isGroup ? ctx.groups?.find(g => String(g.id) === String(groupId)) : null;
     const charKey = isGroup ? 'group_' + groupId : character?.avatar;
     const chatFile = ctx.chatId ?? ctx.getCurrentChatId?.() ?? (isGroup ? group?.chat_id : character?.chat);
+    const room = openRooms.get(ctx.eventSource);
+    const guest = !isGroup && charKey && room && room.avatar !== charKey;
+    const file = guest ? room.file : chatFile;
     const preset = ctx.mainApi === 'openai'
         ? ctx.getPresetManager?.('openai')?.getSelectedPresetName?.() ?? ctx.chatCompletionSettings?.preset_settings_openai
         : null;
@@ -161,7 +189,7 @@ export function getScopeTargets(ctx = getContext()) {
         global: { key: 'global', name: '모든 채팅방' },
         preset: { key: makePresetKey(preset), name: preset },
         character: { key: charKey, name: isGroup ? group?.name : character?.name },
-        chat: { key: makeChatKey(charKey, chatFile), name: chatFile },
+        chat: { key: makeChatKey(guest ? room.avatar : charKey, file), name: file },
     };
     return SCOPES.map(scope => ({
         ...scope,
@@ -561,6 +589,8 @@ function moveBinding(map, oldKey, newKey) {
 }
 
 export function migrateChatKey(charKey, oldFile, newFile) {
+    const room = openRooms.get(getContext().eventSource);
+    if (room && room.avatar === charKey && room.file === oldFile) room.file = newFile;
     const moved = moveRoom(getSettings(), makeChatKey(charKey, oldFile), makeChatKey(charKey, newFile));
     if (moved) save();
     return moved;
@@ -572,6 +602,8 @@ export function migratePresetKey(oldName, newName) {
 
 export function migrateCharacterKey(oldAvatar, newAvatar) {
     if (!oldAvatar || !newAvatar || oldAvatar === newAvatar) return;
+    const room = openRooms.get(getContext().eventSource);
+    if (room?.avatar === oldAvatar) room.avatar = newAvatar;
     const settings = getSettings();
     const { characters } = settings.bindings;
     let changed = moveBinding(characters, oldAvatar, newAvatar);

@@ -119,6 +119,12 @@ export function trackRequests(ctx) {
             scripts.set(id, { kind: name === 'generateRaw' ? 'raw' : 'script', time: Date.now() });
         },
         endScript(id) { scripts.delete(id); },
+        // 조립 시점에 확실히 제외되는 요청에는 메인 위치 표식도 넣지 않는다.
+        mayInject() {
+            const kinds = waiting().map(q => q.kind);
+            if (main) kinds.push(main);
+            return kinds.length !== 1 || allowsInjection(kinds[0]);
+        },
         combined() { assembling = true; },
         ended() { assembling = false; },
         identify(prompt) {
@@ -127,11 +133,10 @@ export function trackRequests(ctx) {
                 // SillyTavern이 만든 데이터가 아니다. 준비 중인 답변의 기록에는 손대지 않는다.
                 return script ?? (main || waiting().length ? 'unknown' : 'script');
             }
-            quiets = quiets.filter(fresh);
+            quiets = waiting();
             const tail = Array.isArray(prompt) ? prompt.slice(-5).map(messageText).join('\n') : '';
-            const matches = quiets.filter(item => item.text && tail.includes(item.text));
-            // 같은 지시문을 되풀이해 보내기도 하므로 아직 데이터가 나오지 않은 요청을 먼저 고른다.
-            const found = matches.find(item => !item.done) ?? matches.at(-1);
+            // 완료한 지시문이 채팅 기록에 남아 있어도 다음 요청의 종류를 바꾸지 않는다.
+            const found = quiets.find(item => item.text && tail.includes(item.text));
             if (found) {
                 found.done = true;
                 assembling = false;
@@ -144,8 +149,7 @@ export function trackRequests(ctx) {
                 return 'unknown';
             }
             assembling = false;
-            const left = waiting();
-            if (contested || (main && left.length)) {
+            if (contested || (main && quiets.length)) {
                 contested = true;
                 main = null;
                 return 'unknown';
@@ -155,10 +159,9 @@ export function trackRequests(ctx) {
                 main = null;
                 return kind;
             }
-            const candidates = left.length ? left : quiets;
-            if (new Set(candidates.map(item => item.kind)).size !== 1) return 'unknown';
-            candidates[0].done = true;
-            return candidates[0].kind;
+            if (new Set(quiets.map(item => item.kind)).size !== 1) return 'unknown';
+            quiets[0].done = true;
+            return quiets[0].kind;
         },
     };
 }

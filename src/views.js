@@ -3,7 +3,7 @@ import { isActiveSlot, getActivePlan } from './injection.js';
 import { getContext } from './context.js';
 import { REQUEST_LABELS } from './requests.js';
 import { getSettings } from './storage.js';
-import { estimateTokens, previewText } from './macros.js';
+import { countSlots, previewText } from './macros.js';
 
 export function escapeHtml(str) {
     if (str === null || str === undefined) return '';
@@ -64,8 +64,9 @@ export function scheduleBudget(plan, delay = 180) {
         if (!node.isConnected) return;
         const ctx = getContext();
         const { slots } = plan ?? getActivePlan(ctx);
-        const counts = await Promise.all(slots.map(slot => estimateTokens(previewText(slot.content, ctx), ctx)));
-        if (seq !== revision || !node.isConnected) return;
+        const current = () => seq === revision && node.isConnected;
+        const counts = await countSlots(slots.map(slot => previewText(slot.content, ctx)), ctx, current);
+        if (!current()) return;
         const total = counts.reduce((a, b) => a + b, 0);
         node.hidden = !slots.length;
         node.classList.toggle('mcp-over-budget', total > limit);
@@ -184,26 +185,26 @@ export function previewHtml(messages, tokens, limit = 0, showDetails = true) {
     }).join('');
     return `<div class="mcp-preview-content">
         <div class="mcp-preview-summary">
-            <b>주입 순서 · 슬롯 ${messages.length}개${tokens && !limit ? ' · 약 ' + total + ' 토큰' : ''}</b>
+            <b>위치별 미리보기 · 슬롯 ${messages.length}개${tokens && !limit ? ' · 약 ' + total + ' 토큰' : ''}</b>
             ${tokens && limit ? `<div class="${total > limit ? 'mcp-over-budget' : ''}">${budgetText(total, limit)}</div>` : ''}
-            <small>Mini Prompt 조각만 표시합니다. 이름 외의 매크로는 전송할 때 실행됩니다.</small>
+            <small>Mini Prompt 조각만 표시합니다. 메인 앞뒤 슬롯은 프리셋의 Main Prompt를 따라갑니다. 이름 외의 매크로는 전송할 때 실행됩니다.</small>
         </div>
         ${items}
     </div>`;
 }
 
-const HISTORY_STATUS = { prepared: '전송 전', sent: '전송 본문에서 확인됨', stopped: '중단됨' };
+const HISTORY_STATUS = { prepared: '전송 전', sent: '전송 본문 대조', unconfirmed: '전송 확인 불가', stopped: '중단됨' };
 
 /** 실제 요청에 넣은 조각만 보여 준다. 미리보기와 달리 매크로가 처리된 최종 문장이다. */
 export function historyHtml(records) {
     if (!records.length) return '<div class="mcp-empty-msg">아직 주입 기록이 없습니다.</div>';
     return records.map((record, i) => {
         const { pieces } = record;
-        const sets = new Set(pieces.map(piece => piece.setName));
+        const sets = new Set(pieces.map(piece => piece.setId ?? piece.setName));
         const items = pieces.map(piece => `<li class="${piece.missing ? 'mcp-history-missing' : ''}">
             <b>${escapeHtml(piece.setName)} › ${escapeHtml(piece.label || '이름 없는 슬롯')}</b>
             <small>${piece.position === 'in_chat' ? 'Depth ' + piece.depth : piece.position === 'before_main' ? 'Before Main' : 'After Main'}
-                · ${piece.role}${piece.once ? ' · 다음 1회' : ''}${piece.missing ? ' · 전송 본문에서 찾지 못함' : ''}</small>
+                · ${escapeHtml(piece.role)}${piece.once ? ' · 다음 1회' : ''}${piece.missing ? ' · 전송 본문에서 찾지 못함' : ''}</small>
             <div class="mcp-history-text">${escapeHtml(piece.text)}</div>
         </li>`).join('');
         const result = pieces.length
@@ -211,7 +212,8 @@ export function historyHtml(records) {
             : '넣은 세트 없음';
         return `<details class="mcp-history-item" ${i ? '' : 'open'}>
             <summary><b>${record.time.toLocaleTimeString()} · ${REQUEST_LABELS[record.kind]}</b><span>${result}</span></summary>
-            ${pieces.length ? `<ul>${items}</ul>` : `<small class="mcp-hint">${escapeHtml(record.note || '적용된 세트가 없습니다.')}</small>`}
+            ${record.note || !pieces.length ? `<small class="mcp-hint">${escapeHtml(record.note || '적용된 세트가 없습니다.')}</small>` : ''}
+            ${pieces.length ? `<ul>${items}</ul>` : ''}
         </details>`;
     }).join('');
 }
