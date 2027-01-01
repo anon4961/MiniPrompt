@@ -8,6 +8,7 @@ import {
     LOG_PREFIX,
     LOG_PREFIX_DEV,
     POSITION_LABELS,
+    usesDepth,
     MAX_INJECTION_VALUE,
     FONT_RANGE, MAX_BUDGET, clampSetting,
     DEFAULT_SLOT,
@@ -300,11 +301,12 @@ function scheduleTokenCounts(delay = 0) {
 
 /** Gemini와 Claude는 배열 맨 앞에 이어진 System만 시스템 지시로 받는다. */
 function breaksSystemBlock({ position, role }) {
-    return position !== 'in_chat' && role !== 'system';
+    return !usesDepth(position) && role !== 'system';
 }
 
 function positionHint(position) {
-    if (position === 'in_chat') return 'Depth 0은 맨 끝입니다. 같은 깊이의 Mini Prompt 조각은 Order가 작을수록 앞에 옵니다. 기본값은 100입니다.';
+    if (position === 'in_chat') return 'Depth 0은 마지막 채팅 메시지 뒤, 1은 그 앞입니다. 같은 깊이의 Mini Prompt 조각은 Order가 작을수록 앞에 옵니다. 기본값은 100입니다.';
+    if (position === 'from_end') return '프리셋 하단의 프롬프트까지 셉니다. Depth 0은 맨 끝, 1은 마지막 메시지 앞입니다. 프리필이 있으면 1 이상을 쓰세요.';
     const side = position === 'before_main' ? '앞' : '뒤';
     return `프리셋의 Main Prompt ${side}에 넣습니다. Main Prompt를 옮기면 이 조각도 따라갑니다.`;
 }
@@ -312,7 +314,7 @@ function positionHint(position) {
 const roleHint = 'Gemini와 Claude에서 시스템 지시를 사용할 때는 System을 권장합니다. User나 Assistant를 넣으면 그 뒤의 캐릭터 설명과 월드 인포가 일반 대화로 처리될 수 있습니다.';
 
 function renderSlotCard(slot, showNotes) {
-    const isInChat = slot.position === 'in_chat';
+    const hasDepth = usesDepth(slot.position);
     const cardCls = slot.enabled ? 'mcp-slot-card' : 'mcp-slot-card mcp-slot-disabled';
 
     return `
@@ -332,24 +334,16 @@ function renderSlotCard(slot, showNotes) {
     <div class="mcp-slot-body">
         <div class="mcp-slot-options">
             <div class="mcp-slot-radio-group">
-                <label class="mcp-slot-radio">
-                    <input type="radio" name="mcp-pos-${escapeHtml(slot.id)}" class="mcp-slot-position" value="before_main" ${slot.position === 'before_main' ? 'checked' : ''}>
-                    <span>${escapeHtml(POSITION_LABELS.before_main)}</span>
-                </label>
-                <label class="mcp-slot-radio">
-                    <input type="radio" name="mcp-pos-${escapeHtml(slot.id)}" class="mcp-slot-position" value="after_main" ${slot.position === 'after_main' ? 'checked' : ''}>
-                    <span>${escapeHtml(POSITION_LABELS.after_main)}</span>
-                </label>
-                <label class="mcp-slot-radio">
-                    <input type="radio" name="mcp-pos-${escapeHtml(slot.id)}" class="mcp-slot-position" value="in_chat" ${slot.position === 'in_chat' ? 'checked' : ''}>
-                    <span>${escapeHtml(POSITION_LABELS.in_chat)}</span>
-                </label>
+                ${Object.entries(POSITION_LABELS).map(([value, label]) => `<label class="mcp-slot-radio">
+                    <input type="radio" name="mcp-pos-${escapeHtml(slot.id)}" class="mcp-slot-position" value="${value}" ${slot.position === value ? 'checked' : ''}>
+                    <span>${escapeHtml(label)}</span>
+                </label>`).join('')}
                 <div class="mcp-injection-fields">
                     <label>Depth
-                        <input type="number" class="text_pole mcp-slot-depth" min="0" max="${MAX_INJECTION_VALUE}" step="1" value="${slot.depth}" ${isInChat ? '' : 'disabled'}>
+                        <input type="number" class="text_pole mcp-slot-depth" min="0" max="${MAX_INJECTION_VALUE}" step="1" value="${slot.depth}" ${hasDepth ? '' : 'disabled'}>
                     </label>
                     <label>Order
-                        <input type="number" class="text_pole mcp-slot-order" min="0" max="${MAX_INJECTION_VALUE}" step="1" value="${slot.order}" ${isInChat ? '' : 'disabled'}>
+                        <input type="number" class="text_pole mcp-slot-order" min="0" max="${MAX_INJECTION_VALUE}" step="1" value="${slot.order}" ${hasDepth ? '' : 'disabled'}>
                     </label>
                     <label>역할
                         <select class="text_pole mcp-slot-role">
@@ -445,7 +439,7 @@ function bindSlotCardEvents(slots) {
             radio.addEventListener('change', () => {
                 if (!radio.checked) return;
                 handleSlotUpdate(slotId, { position: radio.value });
-                const disabled = radio.value !== 'in_chat';
+                const disabled = !usesDepth(radio.value);
                 depthInput.disabled = orderInput.disabled = disabled;
                 card.querySelector('.mcp-order-hint').textContent = positionHint(radio.value);
                 updateRoleHint();

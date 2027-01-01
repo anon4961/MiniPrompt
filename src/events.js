@@ -1,9 +1,10 @@
 /** 요청 분류와 예약 소모, 채팅 전환과 이름 변경을 호스트 이벤트에 연결한다. */
 import { getContext, supportsOnce } from './context.js';
 import { confirmSent, finishRequests, markStopped, recordRequest } from './history.js';
-import { getActivePlan, onPromptReady } from './injection.js';
+import { getActivePlan, injectDryRun, onPromptReady } from './injection.js';
 import { trackMainPositions } from './main-position.js';
-import { allowsInjection, isReply, trackRequests, watchSlashCommands } from './requests.js';
+import { COLLECT_EVENT, describePieces } from './pieces.js';
+import { allowsInjection, isReply, kindOf, trackRequests, watchSlashCommands } from './requests.js';
 import { getScopeTargets, rememberOpenRoom, finishOnce, migrateChatKey, migrateCharacterKey, migratePresetKey } from './storage.js';
 
 const hooked = new WeakSet();
@@ -32,6 +33,9 @@ export function setupEventHooks(ctx, refresh) {
     // 예약 세트를 넣어 보냈고 아직 답변을 받지 못한 요청
     let pending;
     let continuation;
+    let continuing = false;
+    // 전송하지 않고 프롬프트만 만드는 요청(dry run)의 종류
+    let dryType;
     const release = () => {
         parallel = false;
         pending = undefined;
@@ -48,17 +52,22 @@ export function setupEventHooks(ctx, refresh) {
     });
     ctx.eventSource.on('js_generation_started', id => requests.endScript(id));
     const prepare = data => {
-        if (data?.dryRun) return;
-        requests.combined();
-        if (positions && requests.mayInject()) {
-            positions.prepare(getActivePlan(getContext(), { allowOnce: requests.replying }).slots);
-        }
+        const dry = data?.dryRun;
+        if (!dry) requests.combined();
+        if (!positions || !(dry ? allowsInjection(kindOf(dryType)) : requests.mayInject())) return;
+        const allowOnce = dry ? isReply(dryType) : requests.replying;
+        positions.prepare(getActivePlan(getContext(), { allowOnce }).slots, dry ? dryType === 'continue' : continuing, dry);
     };
     on('GENERATE_AFTER_COMBINE_PROMPTS', prepare);
     if (positions) ctx.eventSource.makeLast?.(events.GENERATE_AFTER_COMBINE_PROMPTS, prepare);
+    ctx.eventSource.on(COLLECT_EVENT, ask => describePieces(ask, positions?.placeholders));
     on('GENERATION_STARTED', (type, options, dryRun) => {
-        if (dryRun) return;
+        if (dryRun) {
+            dryType = type;
+            return;
+        }
         const replying = requests.replying;
+        continuing = type === 'continue';
         if (requests.start(type, options?.quiet_prompt) === 'reply') {
             release();
             if (['continue', 'append', 'appendFinal'].includes(type)) {
@@ -137,7 +146,11 @@ export function setupEventHooks(ctx, refresh) {
     if (events.GENERATE_AFTER_DATA) {
         on('GENERATE_AFTER_DATA', (data, dryRun) => {
             const main = positions?.take(data?.prompt);
-            if (dryRun) return;
+            if (dryRun) {
+                positions?.endDryRun();
+                if (allowsInjection(kindOf(dryType))) injectDryRun(data?.prompt, { allowOnce: isReply(dryType) && supportsOnce(ctx), main });
+                return;
+            }
             const kind = requests.identify(data?.prompt);
             if (!allowsInjection(kind)) {
                 if (kind !== 'raw') recordRequest(kind, [], '이 종류의 요청에는 넣지 않도록 설정되어 있습니다.');

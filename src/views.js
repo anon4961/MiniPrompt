@@ -1,4 +1,5 @@
 /** 적용 현황과 미리보기의 공통 표시 규칙 */
+import { usesDepth } from './constants.js';
 import { isActiveSlot, getActivePlan } from './injection.js';
 import { getContext } from './context.js';
 import { REQUEST_LABELS } from './requests.js';
@@ -162,13 +163,13 @@ export function renderBindings(plan, sets, hasSets) {
     }).join('');
 }
 
+const POSITION_GROUPS = { before_main: '메인 이전', after_main: '메인 이후', in_chat: '채팅 내', from_end: '전체 끝에서부터' };
+
 export function previewHtml(messages, tokens, limit = 0, showDetails = true) {
     const total = tokens?.reduce((a, b) => a + b, 0) ?? 0;
     let previous = '';
     const items = messages.map((message, i) => {
-        const inChat = message.position === 'in_chat';
-        const group = inChat ? `채팅 내 · Depth ${message.depth}`
-            : message.position === 'before_main' ? '메인 이전' : '메인 이후';
+        const group = POSITION_GROUPS[message.position] + (usesDepth(message.position) ? ` · Depth ${message.depth}` : '');
         const heading = previous === group ? '' : `<h4 class="mcp-preview-group-header">${group}</h4>`;
         previous = group;
         return `${heading}
@@ -178,7 +179,7 @@ export function previewHtml(messages, tokens, limit = 0, showDetails = true) {
                     ${message.sources.map(scopeBadge).join('')}
                     <strong>${escapeHtml(message.setName)} › ${escapeHtml(message.label || '이름 없는 슬롯')}</strong>
                 </div>
-                <div class="mcp-preview-meta">${message.role}${inChat ? ' · Order ' + message.order : ''}
+                <div class="mcp-preview-meta">${message.role}${usesDepth(message.position) ? ' · Order ' + message.order : ''}
                     ${tokens && showDetails ? ' · 약 ' + tokens[i] + ' 토큰' : ''}</div>
                 <div class="mcp-preview-msg-content">${escapeHtml(message.content)}</div>
             </article>`;
@@ -193,6 +194,7 @@ export function previewHtml(messages, tokens, limit = 0, showDetails = true) {
     </div>`;
 }
 
+const HISTORY_POSITIONS = { before_main: 'Before Main', after_main: 'After Main', in_chat: 'Depth ', from_end: '전체 끝 Depth ' };
 const HISTORY_STATUS = { prepared: '전송 전', sent: '전송 본문 대조', unconfirmed: '전송 확인 불가', stopped: '중단됨' };
 
 /** 실제 요청에 넣은 조각만 보여 준다. 미리보기와 달리 매크로가 처리된 최종 문장이다. */
@@ -203,7 +205,7 @@ export function historyHtml(records) {
         const sets = new Set(pieces.map(piece => piece.setId ?? piece.setName));
         const items = pieces.map(piece => `<li class="${piece.missing ? 'mcp-history-missing' : ''}">
             <b>${escapeHtml(piece.setName)} › ${escapeHtml(piece.label || '이름 없는 슬롯')}</b>
-            <small>${piece.position === 'in_chat' ? 'Depth ' + piece.depth : piece.position === 'before_main' ? 'Before Main' : 'After Main'}
+            <small>${HISTORY_POSITIONS[piece.position]}${usesDepth(piece.position) ? piece.depth : ''}
                 · ${escapeHtml(piece.role)}${piece.once ? ' · 다음 1회' : ''}${piece.missing ? ' · 전송 본문에서 찾지 못함' : ''}</small>
             <div class="mcp-history-text">${escapeHtml(piece.text)}</div>
         </li>`).join('');

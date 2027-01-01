@@ -9,6 +9,7 @@ import {
     LOG_PREFIX_DEV,
     generateId,
     normalizeSlot,
+    usesDepth,
 } from './constants.js';
 import {
     getSet,
@@ -37,7 +38,7 @@ function setToExportFormat(set) {
             content: slot.content,
             note: slot.note || '',
             role: slot.role,
-            injection_position: slot.position === 'in_chat' ? 1 : 0,
+            injection_position: usesDepth(slot.position) ? 1 : 0,
             injection_depth: slot.depth,
             injection_order: slot.order,
             position_raw: slot.position,

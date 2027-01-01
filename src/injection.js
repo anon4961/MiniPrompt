@@ -1,10 +1,11 @@
 /** Chat Completion의 완성된 메시지 배열에 Mini Prompt 슬롯을 한 번에 삽입한다. */
-import { LOG_PREFIX_DEV, ROLE_ORDER } from './constants.js';
+import { LOG_PREFIX_DEV, POSITION_LABELS, ROLE_ORDER, usesDepth } from './constants.js';
 import { getContext, supportsOnce } from './context.js';
 import { getBindings, getScopeTargets, getSettings, getChatRule } from './storage.js';
 import { previewText } from './macros.js';
+import { rememberPieces } from './pieces.js';
 
-const POSITION_ORDER = ['before_main', 'after_main', 'in_chat'];
+const POSITION_ORDER = Object.keys(POSITION_LABELS);
 
 export function isActiveSlot(slot) {
     return slot.enabled && !!slot.content.trim();
@@ -12,7 +13,7 @@ export function isActiveSlot(slot) {
 
 function compareSlots(a, b) {
     const position = POSITION_ORDER.indexOf(a.position) - POSITION_ORDER.indexOf(b.position);
-    if (position || a.position !== 'in_chat') return position;
+    if (position || !usesDepth(a.position)) return position;
     // ST의 최종 메시지 순서. 동률이면 범위 → 세트 적용 순서 → 드래그 순서 유지.
     return b.depth - a.depth || a.order - b.order || ROLE_ORDER.indexOf(a.role) - ROLE_ORDER.indexOf(b.role);
 }
@@ -91,12 +92,16 @@ export function injectSlots(chat, slots, substitute, main) {
     main ??= { before_main: { index: 0 }, after_main: { index: first } };
     const groups = new Map();
     for (const slot of slots) {
-        let point = main[slot.position];
-        if (slot.position === 'in_chat') {
-            let index = Math.max(first, chat.length - slot.depth);
-            // 함수 호출과 연속된 tool 응답 사이를 분리하면 일부 API가 요청을 거절한다.
-            while (index > first && chat[index]?.role === 'tool') index--;
-            point = { index };
+        let point = slot.position === 'in_chat' ? main.in_chat?.(slot.depth) : main[slot.position];
+        if (usesDepth(slot.position)) {
+            // ST가 채팅 기록의 위치를 알려 주지 않는 요청에서는 채팅 내 슬롯도 전체 끝에서부터 센다.
+            point ??= { index: Math.max(first, chat.length - slot.depth) };
+            if (!point.line) {
+                let { index } = point;
+                // 함수 호출과 연속된 tool 응답 사이를 분리하면 일부 API가 요청을 거절한다.
+                while (index > first && chat[index]?.role === 'tool') index--;
+                point = { index };
+            }
         }
         if (!point) continue;
         let content;
@@ -143,13 +148,29 @@ export function injectSlots(chat, slots, substitute, main) {
     return pieces;
 }
 
+/**
+ * SillyTavern이 전송하지 않고 프롬프트만 만드는 요청(dry run)에도 같은 자리에 넣는다.
+ * 그 결과를 읽는 다른 확장이 실제 요청과 같은 내용을 보게 하기 위함이다.
+ * 변수나 난수가 미리 실행되지 않게 이름 매크로만 바꾸고, 기록과 1회 예약은 건드리지 않는다.
+ */
+export function injectDryRun(chat, { allowOnce, main }) {
+    if (!Array.isArray(chat)) return;
+    try {
+        const ctx = getContext();
+        rememberPieces(injectSlots(chat, getActivePlan(ctx, { allowOnce }).slots, text => previewText(text, ctx), main));
+    } catch (error) {
+        console.error(LOG_PREFIX_DEV, '미리 계산한 프롬프트에 넣는 중 오류', error);
+    }
+}
+
 export function onPromptReady(data) {
     if (data?.dryRun || !Array.isArray(data?.chat)) return;
     try {
         const ctx = getContext();
         const { slots, chatKey, paused } = getActivePlan(ctx, { allowOnce: data.allowOnce === true });
-        const missing = data.main && slots.some(s => s.position !== 'in_chat' && !data.main[s.position]);
+        const missing = data.main && slots.some(s => !usesDepth(s.position) && !data.main[s.position]);
         const pieces = injectSlots(data.chat, slots, text => ctx.substituteParams(text), data.main);
+        rememberPieces(pieces);
         const tickets = new Map(pieces.filter(p => p.slot.ticket).map(p => [p.slot.setId, p.slot.ticket]));
         return { chatKey, tickets, pieces, paused: missing
             ? '메인 위치를 확인할 수 없는 슬롯은 건너뛰었습니다. 프리셋의 Main Prompt를 확인하세요.' : paused };

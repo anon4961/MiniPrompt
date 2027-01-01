@@ -32,17 +32,23 @@ export const DEFAULT_SLOT = {
     content: '',
     note: '',                        // 메모 (주입되지 않음, 사용자 참고용)
     role: 'system',                  // 'system' | 'user' | 'assistant'
-    position: 'in_chat',             // 'before_main' | 'after_main' | 'in_chat'
+    position: 'in_chat',             // 'before_main' | 'after_main' | 'in_chat' | 'from_end'
     depth: 0,
     order: 100,
 };
 
-// 위치 옵션 (SillyTavern 작가노트와 동일한 라벨)
+// 위치 옵션 (앞의 세 개는 SillyTavern 작가노트와 동일한 라벨). 같은 자리에 겹치면 이 순서로 넣는다.
 export const POSITION_LABELS = {
     'before_main': 'Before Main Prompt / Story String',
     'after_main': 'After Main Prompt / Story String',
     'in_chat': 'In-chat @ Depth',
+    'from_end': '전체 끝에서부터 @ Depth',
 };
+
+/** Depth와 Order를 사용하는 위치인지 */
+export function usesDepth(position) {
+    return position === 'in_chat' || position === 'from_end';
+}
 
 // 목록·요약·중복 제거의 공통 순서
 export const SCOPES = [

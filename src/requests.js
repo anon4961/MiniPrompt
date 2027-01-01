@@ -25,6 +25,11 @@ export function isReply(type) {
     return [undefined, 'normal', 'regenerate', 'swipe', 'continue', 'append', 'appendFinal'].includes(type);
 }
 
+/** 시작 신호의 종류만으로 정한 요청 분류. 조용한 요청의 세부 종류는 trackRequests가 구별한다. */
+export function kindOf(type) {
+    return isReply(type) ? 'reply' : ['impersonate', 'quiet'].includes(type) ? type : 'unknown';
+}
+
 /** 구별할 수 없는 요청은 답변일 수도 있으므로 일반 세트를 넣는다. */
 export function allowsInjection(kind) {
     if (kind === 'raw') return false;
@@ -97,7 +102,7 @@ export function trackRequests(ctx) {
         },
         start(type, prompt) {
             if (type !== 'quiet') {
-                main = isReply(type) ? 'reply' : type === 'impersonate' ? 'impersonate' : 'unknown';
+                main = kindOf(type);
                 // 가리지 못한 채 끝난 요청이 이번 답변까지 막지 않게 한다.
                 if (contested) for (const item of quiets) item.done = true;
                 contested = false;
